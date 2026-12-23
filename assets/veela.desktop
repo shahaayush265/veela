@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Veela
+GenericName=Media Player
+Comment=Fast, native GPU-accelerated media player
+Exec=veela %U
+Icon=veela
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/mp4;
+StartupWMClass=veela

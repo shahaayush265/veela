@@ -1,0 +1,73 @@
+name: Deploy Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - ".github/workflows/pages.yml"
+      - "scripts/build-apt-repo.sh"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+
+      - name: Install APT repository tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+
+      - name: Download latest Linux .deb release asset
+        id: download_deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/veela-deb
+          found=false
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'veela_*_amd64.deb' --dir /tmp/veela-deb --clobber 2>/dev/null; then
+              found=true
+              break
+            fi
+          done < <(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName --jq '.[].tagName' 2>/dev/null || true)
+          if [ "$found" = true ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No veela_*_amd64.deb release asset found yet; skipping APT repository build."
+          fi
+
+      - name: Build signed APT repository
+        if: steps.download_deb.outputs.found == 'true'
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          DEB="$(find /tmp/veela-deb -maxdepth 1 -name 'veela_*_amd64.deb' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
+          test -n "$DEB"
+          bash scripts/build-apt-repo.sh "$DEB" website/apt
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website
+      - id: deployment
+        uses: actions/deploy-pages@v4

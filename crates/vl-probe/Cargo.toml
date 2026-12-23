@@ -1,0 +1,18 @@
+[package]
+name = "vl-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vl-probe-worker"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+vl-core.workspace = true
+vl-ffmpeg.workspace = true
+serde.workspace = true
+serde_json.workspace = true

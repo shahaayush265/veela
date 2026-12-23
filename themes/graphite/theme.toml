@@ -1,0 +1,30 @@
+name = "Graphite"
+appearance = "dark"
+author = "veela"
+description = "Balanced dark studio theme inspired by native GPU-accelerated desktops."
+
+[colors]
+window_bg = "#141518"
+surface_bg = "#1C1E22"
+surface_elevated = "#25282E"
+glass_bg = "#1A1C20CC"
+border_subtle = "#2E323A"
+border_strong = "#434955"
+text_primary = "#F2F4F8"
+text_secondary = "#A6AEBC"
+text_muted = "#7C8596"
+accent = "#5BA8FF"
+accent_hover = "#7ABBFF"
+accent_fg = "#0B121D"
+danger = "#F26D6D"
+warning = "#F2B84B"
+success = "#53C68C"
+scrim = "#000000B3"
+
+[metrics]
+radius_sm = 6.0
+radius_md = 10.0
+radius_lg = 16.0
+radius_pill = 999.0
+hud_blur = 20.0
+border_width = 1.0

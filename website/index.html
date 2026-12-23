@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Veela | GPU-accelerated Rust media player</title>
+  <meta name="description" content="Veela v1.0.0: only Ubuntu/Linux releases are currently operational; Windows and macOS compatibility is in progress. GPU-accelerated Rust media player built on FFmpeg 8.0, libplacebo 7.360, libass 0.17.4, lock-free cpal audio, sandboxed Luau extensions, and GPUI 0.3.0." />
+  <meta property="og:title" content="Veela | GPU-accelerated Rust media player" />
+  <meta property="og:description" content="Only Ubuntu releases are currently operational; Windows and macOS compatibility is in progress." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://shahaayush265.github.io/veela/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="theme-color" content="#111110" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="apple-touch-icon" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400..700;1,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <aside class="release-status" role="status" aria-label="Release status">
+    <div class="container release-status-inner">
+      <strong>Release status</strong>
+      <span>Only Ubuntu releases are currently operational. Windows and macOS compatibility is in progress.</span>
+    </div>
+  </aside>
+
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="favicon.svg" alt="Veela" width="24" height="24" />
+        <span class="brand-name">Veela</span>
+        <span class="version-pill">v1.0.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#preview">Preview</a>
+        <a href="#shaders">Shaders</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#install">Install</a>
+        <a class="nav-gh" href="https://github.com/shahaayush265/veela" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero container" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">Open Source · GPL-3.0-or-later · Rust Edition 2024</p>
+        <h1 id="hero-title">Video playback without the baggage.</h1>
+        <p class="lead">
+          Veela pairs FFmpeg 8.0, libplacebo 7.360, libass 0.17.4, and lock-free cpal + rtrb audio with a native GPUI 0.3.0 interface and sandboxed Luau extensions.
+        </p>
+        <div class="hero-actions">
+          <a id="primary-dl" class="btn btn-primary" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Download Ubuntu .deb v1.0.0</a>
+          <a class="btn btn-secondary" href="#install">Ubuntu install options</a>
+        </div>
+        <p class="os-links">
+          <a href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Ubuntu (.deb)</a>
+          <span>·</span>
+          <span class="os-soon">Windows (in progress)</span>
+          <span>·</span>
+          <span class="os-soon">macOS (in progress)</span>
+        </p>
+      </div>
+
+      <dl class="stat-strip" aria-label="Headline metrics">
+        <div class="stat">
+          <dt>Cold start (4K30)</dt>
+          <dd>285.0 ms</dd>
+        </div>
+        <div class="stat">
+          <dt>Fast seek p50</dt>
+          <dd>18.6 ms</dd>
+        </div>
+        <div class="stat">
+          <dt>Peak RSS (*intel*)</dt>
+          <dd>249.2 MB</dd>
+        </div>
+        <div class="stat">
+          <dt>Tokio threads</dt>
+          <dd>0</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section id="preview" class="section container" aria-labelledby="preview-title">
+      <header class="section-head">
+        <h2 id="preview-title">Live captures</h2>
+        <p>Real frames and 60fps scrubbing clip captured from <code>./target/release/veela</code> on Wayland.</p>
+      </header>
+
+      <div class="preview-tabs" role="tablist" aria-label="Media previews">
+        <button class="tab active" data-media="scrubbing" role="tab" aria-selected="true" type="button">Scrubbing (60fps)</button>
+        <button class="tab" data-media="playback" role="tab" aria-selected="false" type="button">Playback</button>
+        <button class="tab" data-media="stats" role="tab" aria-selected="false" type="button">veela-stats HUD</button>
+        <button class="tab" data-media="shaders" role="tab" aria-selected="false" type="button">veela-shaders</button>
+      </div>
+
+      <figure class="player-frame">
+        <div class="player-canvas">
+          <video id="media-scrubbing" class="preview-img" autoplay loop muted playsinline poster="assets/veela-playback.webp">
+            <source src="assets/veela-scrubbing.webm" type="video/webm" />
+            <source src="assets/veela-scrubbing.mp4" type="video/mp4" />
+          </video>
+          <img id="media-playback" class="preview-img hidden" src="assets/veela-playback.webp" alt="Veela frameless 4K playback" />
+          <img id="media-stats" class="preview-img hidden" src="assets/veela-stats-hud.webp" alt="Veela stats HUD" />
+          <img id="media-shaders" class="preview-img hidden" src="assets/veela-shaders.webp" alt="Veela shaders drawer" />
+        </div>
+        <figcaption class="osc">
+          <div class="osc-row mono">
+            <span id="media-caption">Captured live on Wayland: 4K30 VA-API + GPUI 0.3.0</span>
+            <span>veela v1.0.0</span>
+          </div>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="shaders" class="section container" aria-labelledby="shaders-title">
+      <header class="section-head">
+        <h2 id="shaders-title">Compare libplacebo GLSL shaders</h2>
+        <p>Drag the divider to compare two captured frames: unshaded against an active <code>.glsl</code> shader chain.</p>
+      </header>
+      <div id="compare" class="compare" aria-label="Shader comparison">
+        <img class="compare-img" src="assets/veela-shader-before.webp" alt="Original decoded frame" />
+        <div id="compare-after" class="compare-after">
+          <img class="compare-img" src="assets/veela-shader-after.webp" alt="Frame with libplacebo shader active" />
+        </div>
+        <div id="compare-handle" class="compare-handle" role="slider" aria-label="Shader comparison slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0"></div>
+        <span class="compare-tag left mono">Before</span>
+        <span class="compare-tag right mono">After</span>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section container" aria-labelledby="benchmarks-title">
+      <header class="section-head">
+        <h2 id="benchmarks-title">Benchmarks</h2>
+        <p>Measured on <code>bbb_4k_30fps.mp4</code> (3840×2160, 30 fps, H.264), release build, 60s active playback + 3s warmup.</p>
+      </header>
+
+      <div class="bench-bars">
+        <figure class="bar-group">
+          <figcaption class="bar-label"><span>Cold start (lower is better)</span><span class="mono">285.0 vs 330.1 ms</span></figcaption>
+          <div class="bar-track"><div class="bar veela" style="--w: 52%"><span>Veela 285.0 ms</span></div></div>
+          <div class="bar-track"><div class="bar mpv" style="--w: 60%"><span>mpv 330.1 ms</span></div></div>
+          <div class="bar-track"><div class="bar vlc" style="--w: 100%"><span>VLC 547 ms</span></div></div>
+        </figure>
+
+        <figure class="bar-group">
+          <figcaption class="bar-label"><span>Fast seek p50 (lower is better)</span><span class="mono">18.6 vs 51.6 ms</span></figcaption>
+          <div class="bar-track"><div class="bar veela" style="--w: 36%"><span>Veela 18.6 ms</span></div></div>
+          <div class="bar-track"><div class="bar mpv" style="--w: 100%"><span>mpv 51.6 ms</span></div></div>
+        </figure>
+
+        <figure class="bar-group">
+          <figcaption class="bar-label"><span>Exact seek p50 (lower is better)</span><span class="mono">269.9 vs 289.5 ms</span></figcaption>
+          <div class="bar-track"><div class="bar veela" style="--w: 93%"><span>Veela 269.9 ms</span></div></div>
+          <div class="bar-track"><div class="bar mpv" style="--w: 100%"><span>mpv 289.5 ms</span></div></div>
+        </figure>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Veela v1.0.0</th>
+              <th>mpv 0.41.0</th>
+              <th>VLC 3.0.23</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Cold start (median of 5)</td><td class="mono strong">285.0 ms</td><td class="mono">330.1 ms</td><td class="mono">547 ms</td></tr>
+            <tr><td>Peak RSS (UI hidden, *intel*)</td><td class="mono strong">249.2 MB</td><td class="mono">245.7 MB</td><td class="mono">700.7 MB</td></tr>
+            <tr><td>Default env RSS (no filter)</td><td class="mono">264.1 MB</td><td class="mono">n/a</td><td class="mono">n/a</td></tr>
+            <tr><td>Avg CPU (60s 4K30, UI hidden)</td><td class="mono">7.56%</td><td class="mono strong">6.33%</td><td class="mono">151.9%</td></tr>
+            <tr><td>Exact seek p50 / p95</td><td class="mono strong">269.9 / 520.9 ms</td><td class="mono">289.5 / 535.3 ms</td><td class="mono">n/a</td></tr>
+            <tr><td>Fast seek p50 / p95</td><td class="mono strong">18.6 / 38.4 ms</td><td class="mono">51.6 / 59.8 ms</td><td class="mono">n/a</td></tr>
+            <tr><td>Post-seek A/V sync</td><td class="mono strong">0 ms</td><td class="mono">n/a</td><td class="mono">n/a</td></tr>
+            <tr><td>Threads (tokio threads)</td><td class="mono">52 (0)</td><td class="mono">23 (0)</td><td class="mono">n/a</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="footnote">
+        Matched hardware parity uses <code>VK_LOADER_DRIVERS_SELECT='*intel*'</code> in the benchmark harness only (never hardcoded in Veela). Default-env RSS reflects zero env overrides after the Vulkan-first <code>gpui_renderer_wgpu</code> patch, down 86.9 MB from 351.0 MB before the patch.
+      </p>
+    </section>
+
+    <section id="architecture" class="section container" aria-labelledby="architecture-title">
+      <header class="section-head">
+        <h2 id="architecture-title">Architecture</h2>
+        <p>Modular Rust workspace designed to keep decode and audio hot paths lock-free.</p>
+      </header>
+
+      <ol class="feature-list">
+        <li class="feature">
+          <h3>Zero-copy GPU pipeline</h3>
+          <p>VA-API, Vulkan Video, VideoToolbox, and D3D11VA feed directly into libplacebo 7.360 over a Wayland <code>wp_viewporter</code> subsurface on Linux.</p>
+        </li>
+        <li class="feature">
+          <h3>Vulkan-first GPUI 0.3.0</h3>
+          <p>Vendored <code>gpui_renderer_wgpu</code> skips unnecessary GL/EGL probing when Vulkan is available, shedding 86.9 MB of default RSS while honoring <code>WGPU_BACKEND</code>.</p>
+        </li>
+        <li class="feature">
+          <h3>Sandboxed Luau extensions</h3>
+          <p>Extensions run on a dedicated <code>vl-luau</code> thread with a 16 MB VM cap, 50 ms watchdog interrupt, and automatic quarantine on error or timeout.</p>
+        </li>
+        <li class="feature">
+          <h3>Multi-pass GLSL shaders</h3>
+          <p>Loads mpv-compatible shaders into <code>user_hooks[8]</code> with live <code>//!PARAM</code> metadata mirrored directly into <code>PropertyStore</code>.</p>
+        </li>
+        <li class="feature">
+          <h3>Lock-free audio &amp; EQ</h3>
+          <p><code>cpal</code> + <code>rtrb</code> ring buffer with an 18-band equalizer that bypasses filtering when flat. No locks shared with UI or scripts.</p>
+        </li>
+        <li class="feature">
+          <h3>Dual-socket IPC</h3>
+          <p>Single-instance handoff uses <code>veela.sock</code> while live JSON-IPC control (<code>get_property</code>, <code>set_property</code>, <code>command</code>, <code>reload_ext</code>) uses <code>veela-ipc.sock</code>.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="install" class="section container" aria-labelledby="install-title">
+      <header class="section-head">
+        <h2 id="install-title">Install Veela v1.0.0</h2>
+        <p>Only Ubuntu/Linux releases are currently operational. Windows and macOS compatibility work is in progress, so packages for those platforms are not available yet.</p>
+      </header>
+
+      <div class="preview-tabs" role="tablist" aria-label="Platform">
+        <button class="tab active" data-os="linux" role="tab" aria-selected="true" type="button">Ubuntu / Linux</button>
+        <button class="tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows (in progress)</button>
+        <button class="tab" data-os="macos" role="tab" aria-selected="false" type="button">macOS (in progress)</button>
+      </div>
+
+      <div id="install-linux-panel" class="install-options">
+        <section class="install-group" aria-labelledby="install-ubuntu-title">
+          <header class="install-group-head">
+            <h3 id="install-ubuntu-title">Ubuntu / Debian</h3>
+            <p>Use the signed APT repository or install the standalone <code>.deb</code> directly.</p>
+          </header>
+          <div class="code-box">
+            <div class="code-head">
+              <span class="mono">Option 1: APT repository</span>
+              <div class="code-head-actions">
+                <a class="dl-mini" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Download .deb</a>
+                <button class="copy-btn" data-copy="ubuntu-apt-cmd" type="button">Copy</button>
+              </div>
+            </div>
+            <pre><code id="ubuntu-apt-cmd" class="mono">sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://shahaayush265.github.io/veela/apt/veela-archive-keyring.gpg -o /tmp/veela-archive-keyring.gpg
+sudo install -m 0644 /tmp/veela-archive-keyring.gpg /etc/apt/keyrings/veela-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/veela.sources &gt;/dev/null &lt;&lt;'EOF'
+Types: deb
+URIs: https://shahaayush265.github.io/veela/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/veela-archive-keyring.gpg
+EOF
+sudo apt update && sudo apt install veela</code></pre>
+          </div>
+          <div class="code-box">
+            <div class="code-head">
+              <span class="mono">Option 2: direct .deb</span>
+              <div class="code-head-actions">
+                <a class="dl-mini" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Download .deb</a>
+                <button class="copy-btn" data-copy="ubuntu-deb-cmd" type="button">Copy</button>
+              </div>
+            </div>
+            <pre><code id="ubuntu-deb-cmd" class="mono">curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb -o /tmp/veela.deb && sudo apt install /tmp/veela.deb</code></pre>
+          </div>
+        </section>
+
+        <section class="install-group" aria-labelledby="install-arch-title">
+          <header class="install-group-head">
+            <h3 id="install-arch-title">Arch Linux</h3>
+            <p>AUR registrations are temporarily closed. Install from the PKGBUILD.</p>
+          </header>
+          <div class="code-box">
+            <div class="code-head">
+              <span class="mono">PKGBUILD</span>
+              <div class="code-head-actions">
+                <button class="copy-btn" data-copy="arch-pkgbuild-cmd" type="button">Copy</button>
+              </div>
+            </div>
+            <pre><code id="arch-pkgbuild-cmd" class="mono">curl -fsSL https://raw.githubusercontent.com/shahaayush265/veela/main/packaging/aur/veela-bin/PKGBUILD -o PKGBUILD && makepkg -si</code></pre>
+          </div>
+        </section>
+
+        <section class="install-group" aria-labelledby="install-tar-title">
+          <header class="install-group-head">
+            <h3 id="install-tar-title">Prebuilt <code>.tar.zst</code></h3>
+            <p>Extract the standalone <code>x86_64</code> Linux archive into <code>~/.local/bin</code>.</p>
+          </header>
+          <div class="code-box">
+            <div class="code-head">
+              <span class="mono">Linux x86_64 archive</span>
+              <div class="code-head-actions">
+                <a class="dl-mini" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela-v1.0.0-x86_64-linux.tar.zst">Download .tar.zst</a>
+                <button class="copy-btn" data-copy="prebuilt-tar-cmd" type="button">Copy</button>
+              </div>
+            </div>
+            <pre><code id="prebuilt-tar-cmd" class="mono">curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela-v1.0.0-x86_64-linux.tar.zst | tar --zstd -x -C ~/.local/bin
+chmod +x ~/.local/bin/veela
+~/.local/bin/veela --install-desktop</code></pre>
+          </div>
+        </section>
+      </div>
+
+      <div id="install-other-panel" class="install-unavailable hidden" aria-live="polite">
+        <h3 id="install-other-title">Windows builds are in progress</h3>
+        <p id="install-other-msg">Windows compatibility work is in progress. No Windows release artifact is available yet; only Ubuntu/Linux releases are currently operational.</p>
+      </div>
+
+      <details class="source-details">
+        <summary>Building from source (developers)</summary>
+        <pre><code class="mono">git clone https://github.com/shahaayush265/veela.git
+cd veela
+cargo build --release -p vl-app
+./target/release/veela /path/to/video.mp4</code></pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p>Veela · GPL-3.0-or-later</p>
+    <nav class="footer-links" aria-label="Project links">
+      <a href="https://github.com/shahaayush265/veela/blob/main/README.md">README</a>
+      <a href="https://github.com/shahaayush265/veela/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/shahaayush265/veela/blob/main/docs/extensions.md">Extension Docs</a>
+      <a href="https://github.com/shahaayush265/veela">GitHub</a>
+    </nav>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

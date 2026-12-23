@@ -1,0 +1,18 @@
+[package]
+name = "vl-subtitle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["libass-native"]
+libass-native = []
+
+[dependencies]
+vl-core.workspace = true
+
+[build-dependencies]
+cc.workspace = true

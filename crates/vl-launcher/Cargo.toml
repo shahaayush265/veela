@@ -1,0 +1,12 @@
+[package]
+name = "vl-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "veela-open"
+path = "src/main.rs"
+
+[lints]
+workspace = true

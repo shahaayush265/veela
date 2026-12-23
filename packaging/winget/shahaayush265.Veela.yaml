@@ -1,0 +1,19 @@
+PackageIdentifier: shahaayush265.Veela
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Aayush Shah
+PackageName: Veela
+PackageUrl: https://github.com/shahaayush265/veela
+License: GPL-3.0-or-later
+ShortDescription: GPU-accelerated Rust media player built on FFmpeg, libplacebo, libass, and GPUI.
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: veela.exe
+        PortableCommandAlias: veela
+    InstallerUrl: https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela-v1.0.0-x86_64-windows.zip
+    InstallerSha256: REPLACE_WITH_SHA256
+ManifestType: singleton
+ManifestVersion: 1.6.0

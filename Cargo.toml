@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vl-core",
+    "crates/vl-theme",
+    "crates/vl-engine",
+    "crates/vl-ui",
+    "crates/vl-ffmpeg",
+    "crates/vl-render",
+    "crates/vl-audio",
+    "crates/vl-subtitle",
+    "crates/vl-library",
+    "crates/vl-archive",
+    "crates/vl-probe",
+    "crates/vl-network",
+    "crates/vl-media-tools",
+    "crates/vl-remote",
+    "crates/vl-platform-linux",
+    "crates/vl-platform-win",
+    "crates/vl-plugin",
+    "crates/vl-launcher",
+    "crates/vl-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+cc = "1.15.0"
+clap = { version = "4.6.10", features = ["derive"] }
+cpal = "0.18.2"
+crossbeam-channel = "0.5.17"
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-resampling"] }
+ffmpeg-sys-next = { version = "9.1.1", default-features = false, features = ["avcodec", "avformat", "swresample"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+raw-window-handle = "0.6.2"
+rtrb = "0.4.1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0.21"
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+vl-core = { path = "crates/vl-core" }
+vl-theme = { path = "crates/vl-theme" }
+vl-engine = { path = "crates/vl-engine" }
+vl-ui = { path = "crates/vl-ui" }
+vl-ffmpeg = { path = "crates/vl-ffmpeg" }
+vl-render = { path = "crates/vl-render" }
+vl-audio = { path = "crates/vl-audio" }
+vl-subtitle = { path = "crates/vl-subtitle" }
+vl-library = { path = "crates/vl-library" }
+vl-archive = { path = "crates/vl-archive" }
+vl-probe = { path = "crates/vl-probe" }
+vl-network = { path = "crates/vl-network" }
+vl-media-tools = { path = "crates/vl-media-tools" }
+vl-remote = { path = "crates/vl-remote" }
+vl-platform-linux = { path = "crates/vl-platform-linux" }
+vl-platform-win = { path = "crates/vl-platform-win" }
+vl-plugin = { path = "crates/vl-plugin" }
+zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[patch.crates-io]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

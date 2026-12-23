@@ -1,0 +1,30 @@
+name = "OLED"
+appearance = "dark"
+author = "veela"
+description = "True black background for HDR viewing and OLED displays."
+
+[colors]
+window_bg = "#000000"
+surface_bg = "#0B0C0E"
+surface_elevated = "#15171B"
+glass_bg = "#0A0B0DD9"
+border_subtle = "#22252B"
+border_strong = "#383D47"
+text_primary = "#F5F7FA"
+text_secondary = "#A3AAB8"
+text_muted = "#7A8291"
+accent = "#69B1FF"
+accent_hover = "#8BC4FF"
+accent_fg = "#06101B"
+danger = "#FF6B6B"
+warning = "#F5BF4F"
+success = "#57D196"
+scrim = "#000000CC"
+
+[metrics]
+radius_sm = 6.0
+radius_md = 10.0
+radius_lg = 16.0
+radius_pill = 999.0
+hud_blur = 22.0
+border_width = 1.0

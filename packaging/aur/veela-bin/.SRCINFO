@@ -1,0 +1,19 @@
+pkgbase = veela-bin
+	pkgdesc = GPU-accelerated Rust media player built on FFmpeg, libplacebo, libass, and GPUI
+	pkgver = 1.0.0
+	pkgrel = 1
+	url = https://github.com/shahaayush265/veela
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = ffmpeg
+	depends = libplacebo
+	depends = libass
+	depends = vulkan-icd-loader
+	depends = wayland
+	depends = libxkbcommon
+	provides = veela
+	conflicts = veela
+	source = veela-v1.0.0-x86_64-linux.tar.zst::https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela-v1.0.0-x86_64-linux.tar.zst
+	sha256sums = SKIP
+
+pkgname = veela-bin

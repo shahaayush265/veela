@@ -1,0 +1,21 @@
+# Maintainer: Aayush Shah <shahaayush265@users.noreply.github.com>
+pkgname=veela-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='GPU-accelerated Rust media player built on FFmpeg, libplacebo, libass, and GPUI'
+arch=('x86_64')
+url='https://github.com/shahaayush265/veela'
+license=('GPL-3.0-or-later')
+depends=('ffmpeg' 'libplacebo' 'libass' 'vulkan-icd-loader' 'wayland' 'libxkbcommon')
+provides=('veela')
+conflicts=('veela')
+source=("veela-v${pkgver}-x86_64-linux.tar.zst::https://github.com/shahaayush265/veela/releases/download/v${pkgver}/veela-v${pkgver}-x86_64-linux.tar.zst")
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/veela" "${pkgdir}/usr/bin/veela"
+  [[ -f "${srcdir}/veela.desktop" ]] && install -Dm644 "${srcdir}/veela.desktop" "${pkgdir}/usr/share/applications/io.github.shahaayush265.Veela.desktop"
+  [[ -f "${srcdir}/io.github.shahaayush265.Veela.metainfo.xml" ]] && install -Dm644 "${srcdir}/io.github.shahaayush265.Veela.metainfo.xml" "${pkgdir}/usr/share/metainfo/io.github.shahaayush265.Veela.metainfo.xml"
+  [[ -f "${srcdir}/veela.svg" ]] && install -Dm644 "${srcdir}/veela.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.shahaayush265.Veela.svg"
+  [[ -f "${srcdir}/LICENSE" ]] && install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

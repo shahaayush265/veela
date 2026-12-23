@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.shahaayush265.Veela</id>
+  <name>Veela</name>
+  <summary>GPU-accelerated Rust media player powered by FFmpeg, libplacebo, and GPUI</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      Veela combines VLC-class playback features with native GPU rendering,
+      lock-free audio, sandboxed Luau extensions, and live mpv-compatible GLSL shaders.
+    </p>
+  </description>
+  <launchable type="desktop-id">veela.desktop</launchable>
+  <releases>
+    <release version="1.0.0" date="2026-12-23">
+      <description>
+        <p>Initial v1.0.0 release with VA-API hwdec, GPUI 0.3.0 UI, sandboxed Luau extensions, and Vulkan-first rendering.</p>
+      </description>
+    </release>
+  </releases>
+</component>

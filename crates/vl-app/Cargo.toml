@@ -1,0 +1,46 @@
+[package]
+name = "vl-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "veela"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = ["gpui-window"]
+gpui-window = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:raw-window-handle"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+crossbeam-channel.workspace = true
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+raw-window-handle = { workspace = true, optional = true }
+vl-archive.workspace = true
+vl-audio.workspace = true
+vl-core.workspace = true
+vl-engine.workspace = true
+vl-ffmpeg.workspace = true
+vl-library.workspace = true
+vl-media-tools.workspace = true
+vl-network.workspace = true
+vl-platform-linux.workspace = true
+vl-platform-win.workspace = true
+vl-plugin.workspace = true
+vl-probe.workspace = true
+vl-remote.workspace = true
+vl-render.workspace = true
+vl-subtitle.workspace = true
+vl-theme.workspace = true
+vl-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

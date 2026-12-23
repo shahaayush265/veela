@@ -1,0 +1,30 @@
+name = "Nord"
+appearance = "dark"
+author = "veela"
+description = "Arctic slate palette inspired by Nord."
+
+[colors]
+window_bg = "#242933"
+surface_bg = "#2E3440"
+surface_elevated = "#3B4252"
+glass_bg = "#2E3440CC"
+border_subtle = "#434C5E"
+border_strong = "#5C677D"
+text_primary = "#ECEFF4"
+text_secondary = "#C3CBD8"
+text_muted = "#9AA5B8"
+accent = "#88C0D0"
+accent_hover = "#A3D2DE"
+accent_fg = "#162229"
+danger = "#E06C75"
+warning = "#EBCB8B"
+success = "#A3BE8C"
+scrim = "#1D2129B8"
+
+[metrics]
+radius_sm = 6.0
+radius_md = 10.0
+radius_lg = 16.0
+radius_pill = 999.0
+hud_blur = 20.0
+border_width = 1.0

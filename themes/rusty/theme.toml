@@ -1,0 +1,30 @@
+name = "Rusty"
+appearance = "dark"
+author = "veela"
+description = "Mica-inspired architectural dark slate & copper theme echoing rustyfiles' crisp squared geometry."
+
+[colors]
+window_bg = "#111216"
+surface_bg = "#17191F"
+surface_elevated = "#22252E"
+glass_bg = "#16181ED6"
+border_subtle = "#2A2E38"
+border_strong = "#414756"
+text_primary = "#F1F3F7"
+text_secondary = "#A3ABB9"
+text_muted = "#798294"
+accent = "#E8703A"
+accent_hover = "#F28A5A"
+accent_fg = "#120D0A"
+danger = "#EE6363"
+warning = "#EAB34A"
+success = "#49C387"
+scrim = "#000000BC"
+
+[metrics]
+radius_sm = 3.0
+radius_md = 5.0
+radius_lg = 7.0
+radius_pill = 7.0
+hud_blur = 28.0
+border_width = 1.0

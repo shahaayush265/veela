@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libavcodec-dev libavformat-dev libavutil-dev \
+            libswscale-dev libswresample-dev libplacebo-dev libass-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev \
+            libclang-dev libasound2-dev zstd
+
+      - name: Build release
+        run: cargo build --release -p vl-app
+
+      - name: Package Linux .deb
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          DEB_NAME="veela_${VERSION}_amd64.deb"
+          STAGE="dist/veela_${VERSION}_amd64"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/DEBIAN" \
+            "$STAGE/usr/bin" \
+            "$STAGE/usr/share/applications" \
+            "$STAGE/usr/share/metainfo" \
+            "$STAGE/usr/share/icons/hicolor/scalable/apps"
+
+          install -Dm755 target/release/veela "$STAGE/usr/bin/veela"
+          install -Dm644 assets/veela.desktop \
+            "$STAGE/usr/share/applications/io.github.shahaayush265.Veela.desktop"
+          install -Dm644 packaging/linux/io.github.shahaayush265.Veela.metainfo.xml \
+            "$STAGE/usr/share/metainfo/io.github.shahaayush265.Veela.metainfo.xml"
+          install -Dm644 assets/veela.svg \
+            "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.shahaayush265.Veela.svg"
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          mkdir -p "$WORK/debian"
+          cat > "$WORK/debian/control" <<'EOF'
+          Source: veela
+          Section: video
+          Priority: optional
+          Maintainer: Aayush Shah
+          Standards-Version: 4.6.2
+
+          Package: veela
+          Architecture: amd64
+          Description: GPU-accelerated Rust media player
+          EOF
+
+          BINARY_PATH="$PWD/target/release/veela"
+          if SHLIBS_DEPENDS="$(cd "$WORK" && dpkg-shlibdeps -O "$BINARY_PATH" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')" && [ -n "$SHLIBS_DEPENDS" ]; then
+            DEPENDS="$SHLIBS_DEPENDS"
+          else
+            echo "warning: dpkg-shlibdeps failed; using version-flexible fallback depends" >&2
+            DEPENDS="libavcodec60 | libavcodec62, libavformat60 | libavformat62, libavutil58 | libavutil60, libswscale7 | libswscale9, libswresample4 | libswresample6, libplacebo338 | libplacebo360, libass9, libwayland-client0, libxkbcommon0, libvulkan1, libasound2t64 | libasound2, libsqlite3-0"
+          fi
+
+          cat > "$STAGE/DEBIAN/control" <<EOF
+          Package: veela
+          Version: ${VERSION}
+          Architecture: amd64
+          Maintainer: Aayush Shah
+          Section: video
+          Priority: optional
+          Depends: ${DEPENDS}
+          Description: GPU-accelerated Rust media player
+           Veela combines FFmpeg, libplacebo, libass, and a native GPUI interface
+           with sandboxed Luau extensions.
+          EOF
+          chmod 0644 "$STAGE/DEBIAN/control"
+
+          dpkg-deb --build --root-owner-group "$STAGE" "dist/${DEB_NAME}"
+          dpkg-deb --info "dist/${DEB_NAME}"
+          dpkg-deb --contents "dist/${DEB_NAME}"
+
+      - name: Package Linux tar.zst
+        run: |
+          set -euo pipefail
+          STAGE="dist/veela-${GITHUB_REF_NAME}-x86_64-linux"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          install -Dm755 target/release/veela "$STAGE/veela"
+          install -Dm644 assets/veela.desktop "$STAGE/veela.desktop"
+          install -Dm644 packaging/linux/io.github.shahaayush265.Veela.metainfo.xml \
+            "$STAGE/io.github.shahaayush265.Veela.metainfo.xml"
+          install -Dm644 assets/veela.svg "$STAGE/veela.svg"
+          if [ -f LICENSE ]; then
+            install -Dm644 LICENSE "$STAGE/LICENSE"
+          else
+            install -Dm644 /usr/share/common-licenses/GPL-3 "$STAGE/LICENSE"
+          fi
+          tar --zstd -cf "dist/veela-${GITHUB_REF_NAME}-x86_64-linux.tar.zst" \
+            -C "$STAGE" \
+            veela veela.desktop io.github.shahaayush265.Veela.metainfo.xml veela.svg LICENSE
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: veela-linux-amd64
+          path: |
+            dist/veela_*_amd64.deb
+            dist/veela-*-x86_64-linux.tar.zst
+          if-no-files-found: error
+
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: incoming
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find incoming -type f -exec cp -f {} dist/ \;
+          cd dist
+          rm -f SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Veela $TAG" --generate-notes
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  sync-packages:
+    needs: [release, publish]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      actions: write
+    env:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download SHA256SUMS.txt from publish
+        uses: actions/download-artifact@v4
+        with:
+          name: release-checksums
+          path: dist
+
+      - name: Sync AUR veela-bin (optional)
+        if: env.AUR_SSH_PRIVATE_KEY != ''
+        run: echo "AUR_SSH_PRIVATE_KEY configured — ready to sync AUR veela-bin"
+
+      - name: Trigger Pages APT repository deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY"

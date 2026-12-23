@@ -1,0 +1,5 @@
+id = "chapters-skip"
+version = "0.1.0"
+entry = "main.luau"
+permissions = ["props:read", "commands", "hooks", "ui:slots"]
+slots = ["overlay_hud", "timeline_overlay"]

@@ -1,0 +1,30 @@
+name = "Porcelain"
+appearance = "light"
+author = "veela"
+description = "Crisp daylight studio theme with high-contrast ink over frosted paper."
+
+[colors]
+window_bg = "#F1F2F5"
+surface_bg = "#FFFFFF"
+surface_elevated = "#E7E9EE"
+glass_bg = "#F7F8FACC"
+border_subtle = "#D4D8E0"
+border_strong = "#AEB5C2"
+text_primary = "#16191F"
+text_secondary = "#4B5262"
+text_muted = "#636B7D"
+accent = "#1D68D8"
+accent_hover = "#1554B5"
+accent_fg = "#FFFFFF"
+danger = "#C93535"
+warning = "#996000"
+success = "#167A4B"
+scrim = "#FFFFFFB8"
+
+[metrics]
+radius_sm = 6.0
+radius_md = 10.0
+radius_lg = 16.0
+radius_pill = 999.0
+hud_blur = 18.0
+border_width = 1.0

@@ -1,0 +1,30 @@
+name = "Warm Studio"
+appearance = "dark"
+author = "veela"
+description = "Low-fatigue warm neutral dark theme for late-night screening."
+
+[colors]
+window_bg = "#171513"
+surface_bg = "#201D1A"
+surface_elevated = "#2B2723"
+glass_bg = "#1E1B18CC"
+border_subtle = "#38332D"
+border_strong = "#524B42"
+text_primary = "#F5F1EC"
+text_secondary = "#BDB4A9"
+text_muted = "#92897D"
+accent = "#E6A15C"
+accent_hover = "#F0B67A"
+accent_fg = "#1F1307"
+danger = "#E87066"
+warning = "#E9C46A"
+success = "#76C28F"
+scrim = "#0F0D0BB8"
+
+[metrics]
+radius_sm = 6.0
+radius_md = 10.0
+radius_lg = 16.0
+radius_pill = 999.0
+hud_blur = 20.0
+border_width = 1.0

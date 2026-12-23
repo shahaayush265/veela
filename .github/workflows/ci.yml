@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "*.md"
+  pull_request:
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "*.md"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libavcodec-dev libavformat-dev libavutil-dev \
+            libswscale-dev libswresample-dev libplacebo-dev libass-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev \
+            libclang-dev libasound2-dev
+
+      - name: Check core & plugin tests
+        run: cargo test -p vl-core -p vl-plugin

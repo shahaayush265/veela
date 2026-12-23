@@ -1,0 +1,23 @@
+[package]
+name = "vl-ffmpeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["ffmpeg-native"]
+ffmpeg-native = ["dep:ffmpeg-next", "dep:ffmpeg-sys-next"]
+
+[dependencies]
+crossbeam-channel.workspace = true
+ffmpeg-next = { workspace = true, optional = true }
+ffmpeg-sys-next = { workspace = true, optional = true }
+rtrb.workspace = true
+vl-archive.workspace = true
+vl-audio.workspace = true
+vl-core.workspace = true
+vl-subtitle = { workspace = true, default-features = false }
+tracing.workspace = true

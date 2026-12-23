@@ -1,0 +1,5 @@
+id = "veela-shaders"
+version = "0.1.0"
+entry = "main.luau"
+permissions = ["props:read", "props:write", "commands", "ui:slots"]
+slots = ["top_bar_badge", "right_drawer"]

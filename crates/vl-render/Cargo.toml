@@ -1,0 +1,18 @@
+[package]
+name = "vl-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["placebo-native"]
+placebo-native = []
+
+[dependencies]
+vl-core.workspace = true
+
+[build-dependencies]
+cc.workspace = true

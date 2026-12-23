@@ -1,0 +1,18 @@
+[package]
+name = "vl-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["cpal-output"]
+cpal-output = ["dep:cpal"]
+
+[dependencies]
+cpal = { workspace = true, optional = true }
+rtrb.workspace = true
+vl-core.workspace = true
+tracing.workspace = true
