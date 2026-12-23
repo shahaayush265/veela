@@ -2,7 +2,7 @@
 
 Website: https://shahaayush265.github.io/veela/
 
-> **Release status (v1.0.0):** Only Ubuntu releases are currently operational. Windows and macOS compatibility is still in progress, and prebuilt packages for those platforms are not available yet.
+> **Release status (v1.0.0):** Only Ubuntu/Linux releases are currently operational. v1.0.0 is **Wayland only**; X11 support is planned for v1.0.1. Windows and macOS compatibility work is in progress, and prebuilt packages for those platforms are not available yet.
 
 A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360**, **libass 0.17.4**, lock-free **cpal + rtrb** audio, sandboxed **Luau** (`mlua`) extensions, and **GPUI 0.3.0**.
 
@@ -10,7 +10,7 @@ A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360*
 
 | Platform | Status |
 | :--- | :--- |
-| **Ubuntu / Debian** | **Operational** — APT repository, `.deb`, and `x86_64` `.tar.zst` releases |
+| **Ubuntu / Debian** | **Operational (Wayland only)** — APT repository, `.deb`, and `x86_64` `.tar.zst` releases. Requires a Wayland session; X11 support is planned for v1.0.1. |
 | **Windows** | Compatibility work in progress — no release artifact yet |
 | **macOS** | Compatibility work in progress — no release artifact yet |
 
@@ -35,7 +35,7 @@ A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360*
 | **Threads (`tokio` threads)** | **52 (`0`)** | 23 (`0`) | — |
 
 ## Building from Source
-> The current v1.0.0 CI/CD pipeline targets Ubuntu/Linux only. Windows and macOS builds are part of ongoing compatibility work.
+> The current v1.0.0 CI/CD pipeline targets Ubuntu/Linux only, and the build requires a Wayland session. X11 support is planned for v1.0.1. Windows and macOS builds are part of ongoing compatibility work.
 
 ```bash
 cargo build --release -p vl-app
@@ -43,6 +43,8 @@ cargo build --release -p vl-app
 ```
 
 ### Ubuntu / Debian (APT repository)
+
+*Requires a Wayland session (X11 support planned for v1.0.1).*
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://shahaayush265.github.io/veela/apt/veela-archive-keyring.gpg -o /tmp/veela-archive-keyring.gpg
@@ -64,6 +66,8 @@ curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela
 ```
 
 ### Arch Linux (PKGBUILD)
+
+*Requires a Wayland session (X11 support planned for v1.0.1).*
 *(AUR new registrations are temporarily closed; `veela-bin` will be published once they reopen.)*
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shahaayush265/veela/main/packaging/aur/veela-bin/PKGBUILD -o PKGBUILD && makepkg -si

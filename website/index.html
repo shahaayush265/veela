@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Veela | GPU-accelerated Rust media player</title>
-  <meta name="description" content="Veela v1.0.0: only Ubuntu/Linux releases are currently operational; Windows and macOS compatibility is in progress. GPU-accelerated Rust media player built on FFmpeg 8.0, libplacebo 7.360, libass 0.17.4, lock-free cpal audio, sandboxed Luau extensions, and GPUI 0.3.0." />
+  <meta name="description" content="Veela v1.0.0: Ubuntu/Linux (Wayland only) releases are currently operational; Windows, macOS, and X11 support are in progress. GPU-accelerated Rust media player built on FFmpeg 8.0, libplacebo 7.360, libass 0.17.4, lock-free cpal audio, sandboxed Luau extensions, and GPUI 0.3.0." />
   <meta property="og:title" content="Veela | GPU-accelerated Rust media player" />
-  <meta property="og:description" content="Only Ubuntu releases are currently operational; Windows and macOS compatibility is in progress." />
+  <meta property="og:description" content="Ubuntu/Linux (Wayland only) releases are operational; Windows, macOS, and X11 support are in progress." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://shahaayush265.github.io/veela/" />
   <meta name="twitter:card" content="summary" />
@@ -22,7 +22,7 @@
   <aside class="release-status" role="status" aria-label="Release status">
     <div class="container release-status-inner">
       <strong>Release status</strong>
-      <span>Only Ubuntu releases are currently operational. Windows and macOS compatibility is in progress.</span>
+      <span>Only Ubuntu/Linux releases are currently operational, and v1.0.0 is Wayland only. X11 support is planned for v1.0.1; Windows and macOS work is in progress.</span>
     </div>
   </aside>
 
@@ -53,11 +53,11 @@
           Veela pairs FFmpeg 8.0, libplacebo 7.360, libass 0.17.4, and lock-free cpal + rtrb audio with a native GPUI 0.3.0 interface and sandboxed Luau extensions.
         </p>
         <div class="hero-actions">
-          <a id="primary-dl" class="btn btn-primary" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Download Ubuntu .deb v1.0.0</a>
+          <a id="primary-dl" class="btn btn-primary" href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Download Ubuntu .deb v1.0.0 (Wayland only)</a>
           <a class="btn btn-secondary" href="#install">Ubuntu install options</a>
         </div>
         <p class="os-links">
-          <a href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Ubuntu (.deb)</a>
+          <a href="https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb">Ubuntu (.deb, Wayland only)</a>
           <span>·</span>
           <span class="os-soon">Windows (in progress)</span>
           <span>·</span>
@@ -224,11 +224,11 @@
     <section id="install" class="section container" aria-labelledby="install-title">
       <header class="section-head">
         <h2 id="install-title">Install Veela v1.0.0</h2>
-        <p>Only Ubuntu/Linux releases are currently operational. Windows and macOS compatibility work is in progress, so packages for those platforms are not available yet.</p>
+        <p>Ubuntu/Linux releases are currently operational. v1.0.0 requires a Wayland session; X11 support is planned for v1.0.1. Windows and macOS compatibility work is in progress, so packages for those platforms are not available yet.</p>
       </header>
 
       <div class="preview-tabs" role="tablist" aria-label="Platform">
-        <button class="tab active" data-os="linux" role="tab" aria-selected="true" type="button">Ubuntu / Linux</button>
+        <button class="tab active" data-os="linux" role="tab" aria-selected="true" type="button">Ubuntu / Linux (Wayland only)</button>
         <button class="tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows (in progress)</button>
         <button class="tab" data-os="macos" role="tab" aria-selected="false" type="button">macOS (in progress)</button>
       </div>
@@ -237,7 +237,7 @@
         <section class="install-group" aria-labelledby="install-ubuntu-title">
           <header class="install-group-head">
             <h3 id="install-ubuntu-title">Ubuntu / Debian</h3>
-            <p>Use the signed APT repository or install the standalone <code>.deb</code> directly.</p>
+            <p>Use the signed APT repository or install the standalone <code>.deb</code> directly. Requires a Wayland session.</p>
           </header>
           <div class="code-box">
             <div class="code-head">
@@ -275,7 +275,7 @@ sudo apt update && sudo apt install veela</code></pre>
         <section class="install-group" aria-labelledby="install-arch-title">
           <header class="install-group-head">
             <h3 id="install-arch-title">Arch Linux</h3>
-            <p>AUR registrations are temporarily closed. Install from the PKGBUILD.</p>
+            <p>AUR registrations are temporarily closed. Install from the PKGBUILD. Requires a Wayland session.</p>
           </header>
           <div class="code-box">
             <div class="code-head">
@@ -291,7 +291,7 @@ sudo apt update && sudo apt install veela</code></pre>
         <section class="install-group" aria-labelledby="install-tar-title">
           <header class="install-group-head">
             <h3 id="install-tar-title">Prebuilt <code>.tar.zst</code></h3>
-            <p>Extract the standalone <code>x86_64</code> Linux archive into <code>~/.local/bin</code>.</p>
+            <p>Extract the standalone <code>x86_64</code> Linux archive into <code>~/.local/bin</code>. Requires a Wayland session.</p>
           </header>
           <div class="code-box">
             <div class="code-head">
@@ -310,7 +310,7 @@ chmod +x ~/.local/bin/veela
 
       <div id="install-other-panel" class="install-unavailable hidden" aria-live="polite">
         <h3 id="install-other-title">Windows builds are in progress</h3>
-        <p id="install-other-msg">Windows compatibility work is in progress. No Windows release artifact is available yet; only Ubuntu/Linux releases are currently operational.</p>
+        <p id="install-other-msg">Windows compatibility work is in progress. No Windows release artifact is available yet; only Ubuntu/Linux (Wayland only) releases are currently operational.</p>
       </div>
 
       <details class="source-details">
