@@ -3529,6 +3529,16 @@ impl PlayerView {
             changed = true;
         }
 
+        if self.state == PlaybackState::Paused {
+            let at = *self.paused_at.get_or_insert_with(Instant::now);
+            let elapsed = at.elapsed().as_secs_f32();
+            if (9.95..=10.85).contains(&elapsed) {
+                changed = true;
+            }
+        } else {
+            self.paused_at = None;
+        }
+
         if changed || self.last_mpris_update_at.elapsed() >= Duration::from_millis(250) {
             self.last_mpris_update_at = Instant::now();
             let active_title = self
