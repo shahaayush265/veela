@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.1 (2026-12-26)
+- **Home File Explorer (`AppView::Home`):** New VLC 4-inspired top-level video browser with `Places` (`Home`, `Videos`, `Downloads`, `Desktop`, plus persisted pinned folder bookmarks), mounted **and unmounted** Linux drives (`lsblk` + click-to-mount via `udisksctl`), smart-truncated interactive breadcrumbs, `Ctrl+L` standard editable path bar, live `Filter folder…` input, `Grid` / `List` views, symmetric centered grid container, explicit scrollbar track & thumb, column-header sorting (`Name` / `Size` / `Modified`), layered folder icons, row-wise arrow navigation, and Windows File Explorer–style type-to-seek with exact auto-scrolling.
+- **Right-Click Context Menu:** Added `Play` / `Open Folder`, `Play Next`, `Add to Queue`, `Copy Path`, `Reveal in Files` (`xdg-open`), `Play Folder`, and `Pin to Places` / `Unpin from Places` with exact cursor positioning and dropdown animation.
+- **Thumbnails, Probing & Poster Art:** Persistent disk thumbnail cache (`~/.cache/veela/thumbnails/`), zero-extra-I/O duration & resolution/HDR badges (`4K HDR`, `1080p`, `720p`) via `ThumbnailExtractor`, and 4-thread concurrent poster/metadata fetching (TVMaze + iTunes Search) for individual media files (cached under `~/.cache/veela/posters/`).
+- **Rich `Media Details` (`Ctrl+J`) & Pause Overlay:** Compact flex-wrap stat tiles, comma-separated human-readable audio/subtitle language lists (ISO 639-1/2 & BCP-47), full-height poster card, episode-specific synopsis, separate `Cast:`, `Directors:`, `Writers:`, and `Producers:` truncated lines, pulsing shimmer loading skeleton while metadata fetches, and a delayed (`10s`) smooth `650ms` fade-in Pause Overlay over a darkened backdrop. `Ctrl+J` in `Home` inspects the selected item with `Location` parity.
+- **Online Subtitles (`Subtitle → Download Subtitles Online…`):** Search SubDL or OpenSubtitles via user-configured API keys (`SUBDL_API_KEY` / `OPENSUBTITLES_API_KEY`) with one-click download and attach.
+- **Windowing, Tabs & Reliability:** Client-side edge/corner resize handles with directional cursors on Wayland, persisted window size & maximized state (`~/.config/veela/window_state.json`), top-bar `Home | Player` pill switcher, `+` / `×` tab controls inside a capped scrolling `tabs-strip`, HLS/DASH multi-program variant locking, structured error banner (**Retry**, **Copy**, `×`), and non-blocking `"Connecting to stream…"` pill with **Cancel**.
+- **Desktop Integration:** Added `inode/directory` to `assets/veela.desktop` and `desktop_install.rs` so opening a folder from Nautilus launches directly in `AppView::Home`.
+- **Fixes & Audit:** Fixed top-bar/dropdown/resume-pill/pause-overlay z-ordering, smart titlebar truncation (blank when idle), symmetric window controls and Now Playing play/pause icons, Library/Playlist overflow handling, and workspace formatting (`cargo fmt --all`).
+
 ## v1.0.0 (2026-12-23)
 - Initial production release of **Veela**.
 - **Release scope:** Only Ubuntu/Linux release artifacts are currently operational. Windows and macOS compatibility work is in progress; packages for those platforms are not available yet.

@@ -2,7 +2,7 @@
 
 Website: https://shahaayush265.github.io/veela/
 
-> **Release status (v1.0.0):** Only Ubuntu/Linux releases are currently operational. v1.0.0 is **Wayland only**; X11 support is planned for v1.0.1. Windows and macOS compatibility work is in progress, and prebuilt packages for those platforms are not available yet.
+> **Release status (v1.0.1):** Only Ubuntu/Linux releases are currently operational. v1.0.1 is **Wayland only**; X11 support is planned for a future release. Windows and macOS compatibility work is in progress, and prebuilt packages for those platforms are not available yet.
 
 A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360**, **libass 0.17.4**, lock-free **cpal + rtrb** audio, sandboxed **Luau** (`mlua`) extensions, and **GPUI 0.3.0**.
 
@@ -15,8 +15,9 @@ A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360*
 | **macOS** | Compatibility work in progress — no release artifact yet |
 
 ## Highlights
-- **Native GPUI 0.3.0 interface** with rounded Acrylic backdrop blur, smooth open/close animations, themes, and a first-run setup flow.
-- **Hardware-accelerated playback** via VA-API on Linux (with `wp_viewporter` Wayland subsurface composition), zero-copy DMA-BUF presentation, and `0 ms` post-seek A/V sync.
+- **Flagship Home File Explorer & Streaming UI**: Browse local folders with `Places`, mounted/unmounted drives (one-click `udisksctl` mount), smart breadcrumbs, `Ctrl+L` path editing, live filtering, Grid/List views, type-to-seek, persistent thumbnail & poster caches, duration/HDR badges, modern Now Playing mini-bar, rich `Media Details` (`Ctrl+J`), and a graceful delayed Pause Overlay with cast/crew/episode synopsis.
+- **Native GPUI 0.3.0 interface** with rounded Acrylic backdrop blur, smooth open/close animations, Wayland client-side edge/corner resize handles, persisted window state, themes, tabs (`+` / `×`), and a first-run setup flow.
+- **Hardware-accelerated playback** via VA-API on Linux (with `wp_viewporter` Wayland subsurface composition), zero-copy DMA-BUF presentation, HLS/DASH program-coherent track selection, and `0 ms` post-seek A/V sync.
 - **Modularity & Extensions**: typed `PropertyStore`, `CommandRegistry`, `input.toml` keybindings, `HookRunner`, `profiles.toml`, sandboxed Luau worker (`vl-luau`) with watchdog quarantine, and `VNode` → GPUI slots.
 - **Multi-shader `.glsl` support**: `mpv`-compatible `libplacebo` shader chain (`user_hooks[8]`) with `//!PARAM` inspection/mutation.
 - **Dual-socket IPC**: single-instance handoff (`veela.sock`) and live JSON-IPC control (`veela-ipc.sock`).
@@ -62,7 +63,7 @@ sudo apt update && sudo apt install veela
 
 Or install the `.deb` directly:
 ```bash
-curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela_1.0.0_amd64.deb -o /tmp/veela.deb && sudo apt install /tmp/veela.deb
+curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.1/veela_1.0.1_amd64.deb -o /tmp/veela.deb && sudo apt install /tmp/veela.deb
 ```
 
 ### Arch Linux (PKGBUILD)
@@ -73,7 +74,7 @@ curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela
 curl -fsSL https://raw.githubusercontent.com/shahaayush265/veela/main/packaging/aur/veela-bin/PKGBUILD -o PKGBUILD && makepkg -si
 ```
 
-See [docs/extensions.md](docs/extensions.md) for authoring sandboxed Luau extensions.
+See [docs/extensions.md](docs/extensions.md) for authoring sandboxed Luau extensions, [CHANGELOG.md](CHANGELOG.md) for release notes, and [ROADMAP.md](ROADMAP.md) for upcoming plans.
 
 ## License
 GPL-3.0-or-later

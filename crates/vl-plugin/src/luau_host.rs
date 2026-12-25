@@ -787,11 +787,7 @@ slots = ["overlay_hud"]
                     quarantined.push(ext_id);
                 }
             }
-            let mounted_count = slots
-                .lock()
-                .unwrap()
-                .slot_nodes(SlotId::OverlayHud)
-                .len();
+            let mounted_count = slots.lock().unwrap().slot_nodes(SlotId::OverlayHud).len();
             let has_loop = quarantined.iter().any(|id| id.as_str() == "bad-loop");
             let has_error = quarantined.iter().any(|id| id.as_str() == "bad-error");
             if has_loop && has_error && mounted_count == 1 {

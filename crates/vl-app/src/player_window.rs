@@ -9,12 +9,12 @@ use crate::vlc_menus::{EffectsTab, ModalKind, PrefsTab, RepeatMode, TopMenu};
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use gpui::{
-    App, AppContext, Bounds, BoxShadow, Context, ExternalPaths, FocusHandle, Hsla, ImageSource,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Render, RenderImage, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, img, point,
-    px, rgba, size,
+    App, AppContext, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, ExternalPaths,
+    FocusHandle, Hsla, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Render, RenderImage,
+    ResizeEdge, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, div, img, point, px, rgb, rgba, size,
 };
 use image::{Frame as ImgFrame, RgbaImage};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -1090,8 +1090,16 @@ pub struct LaunchOptions {
     pub ext_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppView {
+    Home,
+    Player,
+}
+
 struct PlayerView {
     focus_handle: FocusHandle,
+    app_view: AppView,
+    home: crate::home_view::HomeViewState,
     registry: ThemeRegistry,
     theme_ids: Vec<String>,
     theme_index: usize,
@@ -1141,6 +1149,18 @@ struct PlayerView {
     auto_sub_tx: Sender<AutoSubEvent>,
     auto_sub_rx: Receiver<AutoSubEvent>,
     auto_sub_busy: bool,
+    online_sub_tx: Sender<Result<Vec<crate::online::SubtitleHit>, String>>,
+    online_sub_rx: Receiver<Result<Vec<crate::online::SubtitleHit>, String>>,
+    online_sub_hits: Vec<crate::online::SubtitleHit>,
+    online_sub_status: Option<String>,
+    meta_tx: Sender<Option<crate::online::MediaMetadata>>,
+    meta_rx: Receiver<Option<crate::online::MediaMetadata>>,
+    media_metadata: Option<crate::online::MediaMetadata>,
+    media_poster: Option<Arc<RenderImage>>,
+    meta_loading: bool,
+    meta_loading_started: Instant,
+    paused_at: Option<Instant>,
+    last_saved_window: (u32, u32, bool),
     next_sibling: Option<PathBuf>,
     up_next_dismissed_for: Option<PathBuf>,
     rec_started_at: Option<Instant>,
@@ -1278,6 +1298,16 @@ impl PlayerView {
             settings.theme.as_str()
         };
         let initial_media = opts.initial_media;
+        let (app_view, home_initial_dir, initial_media) = match initial_media {
+            Some(MediaSource::LocalFile(ref p)) if p.is_dir() => (AppView::Home, p.clone(), None),
+            Some(other) => (
+                AppView::Player,
+                crate::home_view::default_home_dir(),
+                Some(other),
+            ),
+            None => (AppView::Home, crate::home_view::default_home_dir(), None),
+        };
+        let home = crate::home_view::HomeViewState::new(home_initial_dir);
         let initial_shader = opts.initial_shader;
         let compare_path = opts.compare_path;
         if let Some(user_dir) = ThemeRegistry::user_themes_dir() {
@@ -1292,6 +1322,9 @@ impl PlayerView {
         let (video_tx, video_rx) = bounded::<RawVideoFrame>(12);
         let (live_sub_tx, live_sub_rx) = bounded::<LiveSubEvent>(128);
         let (auto_sub_tx, auto_sub_rx) = bounded::<AutoSubEvent>(16);
+        let (online_sub_tx, online_sub_rx) =
+            bounded::<Result<Vec<crate::online::SubtitleHit>, String>>(8);
+        let (meta_tx, meta_rx) = bounded::<Option<crate::online::MediaMetadata>>(8);
         let welcome_open = opts.force_first_run || !settings.first_run_complete;
         let is_default_player = desktop_install::is_default_video_player();
         let preferred_gpu_vendor = Arc::new(AtomicU32::new(0));
@@ -1539,6 +1572,8 @@ impl PlayerView {
 
         Self {
             focus_handle,
+            app_view,
+            home,
             registry,
             theme_ids,
             theme_index,
@@ -1588,6 +1623,18 @@ impl PlayerView {
             auto_sub_tx,
             auto_sub_rx,
             auto_sub_busy: false,
+            online_sub_tx,
+            online_sub_rx,
+            online_sub_hits: Vec::new(),
+            online_sub_status: None,
+            meta_tx,
+            meta_rx,
+            media_metadata: None,
+            media_poster: None,
+            meta_loading: false,
+            meta_loading_started: Instant::now(),
+            paused_at: None,
+            last_saved_window: (0, 0, false),
             next_sibling,
             up_next_dismissed_for: None,
             rec_started_at: None,
@@ -1766,6 +1813,12 @@ impl PlayerView {
                 Some("X"),
             ),
             ("sub.clear", "Clear All Subtitles", "Subtitles", None),
+            (
+                "sub.download_online",
+                "Download Subtitles Online…",
+                "Subtitles",
+                None,
+            ),
             (
                 "sub.generate",
                 "Generate Subtitles (Whisper)…",
@@ -2737,19 +2790,12 @@ impl PlayerView {
             } else {
                 candidate
             }
-        } else if delta >= 0 {
-            let next = self.playlist_index + 1;
-            if next < len {
-                next
-            } else if self.repeat_mode == RepeatMode::All || !auto_end {
-                0
-            } else {
-                return;
-            }
-        } else if self.playlist_index > 0 {
-            self.playlist_index - 1
+        } else if let Some(next_idx) =
+            compute_next_playlist_index(len, self.playlist_index, delta, auto_end, self.repeat_mode)
+        {
+            next_idx
         } else {
-            len - 1
+            return;
         };
         if let Some(src) = self.playlist.get(next_idx).cloned() {
             self.playlist_index = next_idx;
@@ -3092,7 +3138,49 @@ impl PlayerView {
             }
         }
 
+        // 2b. Online subtitle search & metadata fetch results.
+        while let Ok(res) = self.online_sub_rx.try_recv() {
+            changed = true;
+            match res {
+                Ok(hits) => {
+                    self.online_sub_status = Some(if hits.is_empty() {
+                        "No subtitles found.".into()
+                    } else {
+                        format!("Found {} subtitle(s).", hits.len())
+                    });
+                    self.online_sub_hits = hits;
+                }
+                Err(e) => {
+                    self.online_sub_hits.clear();
+                    self.online_sub_status = Some(e);
+                }
+            }
+        }
+        while let Ok(meta) = self.meta_rx.try_recv() {
+            self.meta_loading = false;
+            if let Some(m) = meta {
+                self.media_poster = m.poster_path.as_deref().and_then(|p| {
+                    let img = image::open(p).ok()?;
+                    let mut rgba = img.to_rgba8();
+                    for px in rgba.as_chunks_mut::<4>().0 {
+                        px.swap(0, 2);
+                    }
+                    Some(Arc::new(RenderImage::new(vec![ImgFrame::new(rgba)])))
+                });
+                self.media_metadata = Some(m);
+                changed = true;
+            }
+        }
+
         // 2. Incoming hover thumbnail frames.
+        changed |= self.home.drain_thumbs();
+        for (label, res) in self.home.drain_mounts() {
+            changed = true;
+            match res {
+                Ok(p) => self.show_osd(format!("Mounted {label} at {}", p.display())),
+                Err(e) => self.show_osd(format!("Mount {label} failed: {e}")),
+            }
+        }
         while let Ok(res) = self.thumb_worker.res_rx.try_recv() {
             if let Some(rgba_buf) =
                 RgbaImage::from_raw(res.frame.width, res.frame.height, res.frame.bgra)
@@ -3270,6 +3358,7 @@ impl PlayerView {
                         }
                         PlaybackEvent::Error(err) => {
                             tracing::warn!(error = %err, "playback error");
+                            self.show_osd(format!("Stream error: {err}"));
                             self.last_error = Some(err);
                         }
                         _ => {}
@@ -3475,6 +3564,26 @@ impl PlayerView {
         self.active_audio_track = probe.audio_tracks.first().map(|t| t.id);
         self.active_video_track = probe.video_tracks.first().map(|t| t.id);
         self.duration_us = probe.container.duration_us;
+        if let Some(ref probe_src) = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.source.clone())
+            && matches!(probe_src, MediaSource::LocalFile(_))
+            && let MediaSource::LocalFile(ref lp) = *probe_src
+        {
+            let query = crate::online::clean_title_query(lp);
+            let episode = crate::online::parse_season_episode(lp);
+            let tx = self.meta_tx.clone();
+            self.media_metadata = None;
+            self.media_poster = None;
+            self.meta_loading = true;
+            self.meta_loading_started = Instant::now();
+            let _ = thread::Builder::new()
+                .name("vl-meta-fetch".into())
+                .spawn(move || {
+                    let _ = tx.try_send(crate::online::fetch_metadata_for_episode(&query, episode));
+                });
+        }
         self.last_error = None;
         self.has_video_track = !probe.video_tracks.is_empty();
         let title = probe
@@ -3805,6 +3914,29 @@ impl PlayerView {
             }
             "sub.delay_minus" => self.adjust_sub_delay(-50),
             "sub.delay_plus" => self.adjust_sub_delay(50),
+            "sub.download_online" => {
+                self.open_modal(ModalKind::OnlineSubtitles);
+                if let Some(MediaSource::LocalFile(path)) = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|t| t.source.clone())
+                {
+                    let q = crate::online::clean_title_query(&path);
+                    self.modal_input = q.clone();
+                    self.online_sub_hits.clear();
+                    self.online_sub_status = Some("Searching…".into());
+                    let tx = self.online_sub_tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("vl-sub-search".into())
+                        .spawn(move || {
+                            let _ = tx.try_send(crate::online::search_subtitles(&q, "en"));
+                        });
+                } else {
+                    self.online_sub_hits.clear();
+                    self.online_sub_status =
+                        Some("Enter a movie/show name and press Search.".into());
+                }
+            }
             "sub.generate" => {
                 if self.auto_sub_busy {
                     self.show_osd("Subtitle generation already running…");
@@ -3860,32 +3992,244 @@ impl PlayerView {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
 
+        if ks.modifiers.control && !ks.modifiers.alt && key == "h" && !event.is_held {
+            self.app_view = match self.app_view {
+                AppView::Home => AppView::Player,
+                AppView::Player => AppView::Home,
+            };
+            self.home.context_menu = None;
+            cx.notify();
+            return;
+        }
+
+        if self.app_view == AppView::Home && self.active_modal.is_none() && !self.palette_open {
+            if self.home.filter_editing {
+                let action = self.home.filter_input_state.handle_key(
+                    key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.alt,
+                    || {
+                        cx.read_from_clipboard()
+                            .and_then(|i| i.text().map(|t| t.to_string()))
+                    },
+                    |text| cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                );
+                match action {
+                    crate::text_input::TextInputAction::Cancel
+                    | crate::text_input::TextInputAction::Submit => {
+                        self.home.filter_editing = false;
+                    }
+                    crate::text_input::TextInputAction::Changed => {
+                        self.home.filter = self.home.filter_input_state.value.clone();
+                        self.home.sort_and_filter();
+                    }
+                    crate::text_input::TextInputAction::None => {}
+                }
+                cx.notify();
+                return;
+            }
+            if self.home.path_editing {
+                let action = self.home.path_input_state.handle_key(
+                    key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.alt,
+                    || {
+                        cx.read_from_clipboard()
+                            .and_then(|i| i.text().map(|t| t.to_string()))
+                    },
+                    |text| cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                );
+                match action {
+                    crate::text_input::TextInputAction::Cancel => {
+                        self.home.path_editing = false;
+                    }
+                    crate::text_input::TextInputAction::Submit => {
+                        let raw = self.home.path_input_state.value.trim().to_string();
+                        let target = std::path::PathBuf::from(&raw);
+                        self.home.path_editing = false;
+                        if target.is_dir() {
+                            self.home.navigate(target);
+                        } else if !raw.is_empty() {
+                            self.show_osd(format!("Folder not found: {raw}"));
+                        }
+                    }
+                    crate::text_input::TextInputAction::Changed
+                    | crate::text_input::TextInputAction::None => {}
+                }
+                cx.notify();
+                return;
+            }
+            if ks.modifiers.control && !ks.modifiers.alt && key == "j" && !event.is_held {
+                if let Some(entry) = self.home.selected_entry().cloned() {
+                    self.media_metadata = None;
+                    self.media_poster = self.home.poster_for(&entry.path);
+                    if !entry.is_dir {
+                        self.meta_loading = true;
+                        self.meta_loading_started = Instant::now();
+                        let query = crate::online::clean_title_query(&entry.path);
+                        let episode = crate::online::parse_season_episode(&entry.path);
+                        let tx = self.meta_tx.clone();
+                        let _ =
+                            thread::Builder::new()
+                                .name("vl-home-info".into())
+                                .spawn(move || {
+                                    let _ = tx.try_send(crate::online::fetch_metadata_for_episode(
+                                        &query, episode,
+                                    ));
+                                });
+                    } else {
+                        self.meta_loading = false;
+                    }
+                    self.open_modal(ModalKind::MediaInfo);
+                    cx.notify();
+                }
+                return;
+            }
+            if ks.modifiers.control && !ks.modifiers.alt && key == "l" && !event.is_held {
+                let path = self.home.current_dir.to_string_lossy().into_owned();
+                self.home.path_input_state.set(path, true);
+                self.home.path_editing = true;
+                cx.notify();
+                return;
+            }
+            match key {
+                "escape" => {
+                    if self.home.context_menu.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
+                    self.app_view = AppView::Player;
+                    cx.notify();
+                    return;
+                }
+                "up" if ks.modifiers.alt => {
+                    self.home.go_up();
+                    cx.notify();
+                    return;
+                }
+                "left" if ks.modifiers.alt => {
+                    self.home.go_back();
+                    cx.notify();
+                    return;
+                }
+                "right" if ks.modifiers.alt => {
+                    self.home.go_forward();
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    self.home.go_up();
+                    cx.notify();
+                    return;
+                }
+                "left" => {
+                    if self.home.view_mode == crate::home_view::HomeViewMode::Grid
+                        && self.home.selected > 0
+                    {
+                        self.home.selected -= 1;
+                        self.home.scroll_to_selected();
+                        cx.notify();
+                        return;
+                    }
+                }
+                "right" => {
+                    if self.home.view_mode == crate::home_view::HomeViewMode::Grid
+                        && self.home.selected + 1 < self.home.filtered.len()
+                    {
+                        self.home.selected += 1;
+                        self.home.scroll_to_selected();
+                        cx.notify();
+                        return;
+                    }
+                }
+                "up" => {
+                    let step = if self.home.view_mode == crate::home_view::HomeViewMode::Grid {
+                        let gw = (f32::from(self.home.scroll_handle.bounds().size.width) - 32.0)
+                            .max(200.0);
+                        (((gw + 14.0) / 214.0).floor() as usize).max(1)
+                    } else {
+                        1
+                    };
+                    if self.home.selected >= step {
+                        self.home.selected -= step;
+                        self.home.scroll_to_selected();
+                    }
+                    cx.notify();
+                    return;
+                }
+                "down" => {
+                    let step = if self.home.view_mode == crate::home_view::HomeViewMode::Grid {
+                        let gw = (f32::from(self.home.scroll_handle.bounds().size.width) - 32.0)
+                            .max(200.0);
+                        (((gw + 14.0) / 214.0).floor() as usize).max(1)
+                    } else {
+                        1
+                    };
+                    let len = self.home.filtered.len();
+                    if self.home.selected + step < len {
+                        self.home.selected += step;
+                        self.home.scroll_to_selected();
+                    } else if step > 1 && self.home.selected + 1 < len {
+                        self.home.selected = len - 1;
+                        self.home.scroll_to_selected();
+                    }
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    if let Some(entry) = self.home.selected_entry().cloned() {
+                        if entry.is_dir {
+                            self.home.navigate(entry.path);
+                        } else {
+                            self.open_in_tab(MediaSource::LocalFile(entry.path), false);
+                            self.app_view = AppView::Player;
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {
+                    if !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && let Some(s) = &ks.key_char
+                        && let Some(ch) = s.chars().next()
+                        && self.home.handle_type_seek(ch)
+                    {
+                        self.home.scroll_to_selected();
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+
         if let Some(modal) = self.active_modal {
             if matches!(modal, ModalKind::NetworkStream | ModalKind::JumpToTime) {
-                match key {
-                    "escape" => {
+                let mut ti = crate::text_input::TextInputState::default();
+                ti.set(self.modal_input.clone(), false);
+                let action = ti.handle_key(
+                    key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.alt,
+                    || {
+                        cx.read_from_clipboard()
+                            .and_then(|i| i.text().map(|t| t.to_string()))
+                    },
+                    |text| cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                );
+                match action {
+                    crate::text_input::TextInputAction::Cancel => {
                         self.active_modal = None;
                         self.modal_input.clear();
                     }
-                    "backspace" => {
-                        self.modal_input.pop();
+                    crate::text_input::TextInputAction::Submit => self.submit_modal(),
+                    crate::text_input::TextInputAction::Changed => {
+                        self.modal_input = ti.value;
                     }
-                    "enter" => self.submit_modal(),
-                    "v" if ks.modifiers.control => {
-                        if let Some(item) = cx.read_from_clipboard()
-                            && let Some(text) = item.text()
-                        {
-                            self.modal_input.push_str(text.trim());
-                        }
-                    }
-                    _ => {
-                        if let Some(ch) = &ks.key_char
-                            && !ks.modifiers.control
-                            && !ks.modifiers.alt
-                        {
-                            self.modal_input.push_str(ch);
-                        }
-                    }
+                    crate::text_input::TextInputAction::None => {}
                 }
                 cx.notify();
                 return;
@@ -3909,6 +4253,26 @@ impl PlayerView {
                     self.palette_open = false;
                     self.palette_query.clear();
                     self.palette_selected = 0;
+                }
+                "left" => {
+                    if self.home.view_mode == crate::home_view::HomeViewMode::Grid
+                        && self.home.selected > 0
+                    {
+                        self.home.selected -= 1;
+                        self.home.scroll_to_selected();
+                        cx.notify();
+                        return;
+                    }
+                }
+                "right" => {
+                    if self.home.view_mode == crate::home_view::HomeViewMode::Grid
+                        && self.home.selected + 1 < self.home.filtered.len()
+                    {
+                        self.home.selected += 1;
+                        self.home.scroll_to_selected();
+                        cx.notify();
+                        return;
+                    }
                 }
                 "up" => {
                     if hit_count > 0 {
@@ -4082,24 +4446,29 @@ impl PlayerView {
             return;
         }
         if self.library_open {
-            match key {
-                "escape" => {
+            let mut ti = crate::text_input::TextInputState::default();
+            ti.set(self.library_query.clone(), false);
+            let action = ti.handle_key(
+                key,
+                ks.key_char.as_deref(),
+                ks.modifiers.control,
+                ks.modifiers.alt,
+                || {
+                    cx.read_from_clipboard()
+                        .and_then(|i| i.text().map(|t| t.to_string()))
+                },
+                |text| cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            );
+            match action {
+                crate::text_input::TextInputAction::Cancel => {
                     self.library_open = false;
                     self.peek_summary = None;
                 }
-                "backspace" => {
-                    self.library_query.pop();
+                crate::text_input::TextInputAction::Changed => {
+                    self.library_query = ti.value;
                     self.refresh_library();
                 }
-                _ => {
-                    if let Some(ch) = &ks.key_char
-                        && !ks.modifiers.control
-                        && !ks.modifiers.alt
-                    {
-                        self.library_query.push_str(ch);
-                        self.refresh_library();
-                    }
-                }
+                _ => {}
             }
             cx.notify();
             return;
@@ -5150,6 +5519,15 @@ impl PlayerView {
                 panel = sep(panel);
                 panel = add_item(
                     panel,
+                    "Download Subtitles Online…".into(),
+                    "",
+                    false,
+                    Box::new(|v, w, cx| {
+                        v.execute_action("sub.download_online", w, cx);
+                    }),
+                );
+                panel = add_item(
+                    panel,
                     "Generate Subtitles (Whisper)…".into(),
                     "",
                     false,
@@ -5478,6 +5856,7 @@ impl PlayerView {
                 ))
                 .w(px(316.0))
                 .max_h(px(460.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -5554,6 +5933,8 @@ impl PlayerView {
                         .flex_col()
                         .gap(px(2.0))
                         .flex_1()
+                        .min_h_0()
+                        .min_w_0()
                         .overflow_y_scroll()
                         .children(rows),
                 ),
@@ -5577,7 +5958,10 @@ impl PlayerView {
         let accent_fg = to_gpui(c.accent_fg);
 
         let card_w = match modal {
-            ModalKind::Effects | ModalKind::MediaInfo | ModalKind::Preferences => 580.0_f32,
+            ModalKind::Effects
+            | ModalKind::MediaInfo
+            | ModalKind::OnlineSubtitles
+            | ModalKind::Preferences => 580.0_f32,
             ModalKind::Shortcuts => 520.0_f32,
             _ => 460.0_f32,
         };
@@ -5585,7 +5969,8 @@ impl PlayerView {
         let title = match modal {
             ModalKind::NetworkStream => "Open Network Stream",
             ModalKind::JumpToTime => "Jump to Time",
-            ModalKind::MediaInfo => "Media & Codec Information",
+            ModalKind::MediaInfo => "Media Details",
+            ModalKind::OnlineSubtitles => "Download Subtitles Online",
             ModalKind::Effects => "Effects & Filters",
             ModalKind::ConvertSave => "Convert / Save",
             ModalKind::Preferences => "Preferences",
@@ -5731,21 +6116,292 @@ impl PlayerView {
                             )),
                     );
             }
+            ModalKind::OnlineSubtitles => {
+                let status = self
+                    .online_sub_status
+                    .clone()
+                    .unwrap_or_else(|| "Enter a title and search.".into());
+                let hits = self.online_sub_hits.clone();
+                let mut results = div()
+                    .id("online-sub-results")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0));
+                for (i, hit) in hits.into_iter().enumerate() {
+                    let dl_url = hit.download_url.clone();
+                    let hit_title = hit.title.clone();
+                    let hit_meta = format!("{} · {}", hit.language, hit.source);
+                    results = results.child(
+                        div()
+                            .id(SharedString::from(format!("online-sub-{i}")))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(theme.metrics.radius_sm))
+                            .bg(surface_elevated)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(accent))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if let Some(MediaSource::LocalFile(ref mp)) =
+                                    v.tabs.get(v.active_tab).and_then(|t| t.source.clone())
+                                {
+                                    let dest = mp.with_extension("en.srt");
+                                    match crate::online::download_subtitle(&dl_url, &dest) {
+                                        Ok(saved) => {
+                                            v.attach_subtitle(saved, SubtitleSlot::Primary);
+                                            v.show_osd("Subtitle downloaded & attached");
+                                            v.active_modal = None;
+                                        }
+                                        Err(e) => v.show_osd(format!("Download failed: {e}")),
+                                    }
+                                } else {
+                                    v.show_osd("Open a local video file first");
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(text_primary)
+                                    .child(hit_title),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(text_muted)
+                                    .child(hit_meta),
+                            ),
+                    );
+                }
+                card = card
+                    .child(div().text_xs().text_color(text_muted).child(status))
+                    .child(results);
+            }
             ModalKind::MediaInfo => {
-                if let Some(ref probe) = self.last_probe {
-                    let row = |k: &str, val: String| {
+                if let Some(ref meta) = self.media_metadata {
+                    let meta_line = match (&meta.year, &meta.rating) {
+                        (Some(y), Some(r)) => format!("{} ({y}) · ★ {r}", meta.title),
+                        (Some(y), None) => format!("{} ({y})", meta.title),
+                        (None, Some(r)) => format!("{} · ★ {r}", meta.title),
+                        (None, None) => meta.title.clone(),
+                    };
+                    let ep_line = match (&meta.episode_code, &meta.episode_title) {
+                        (Some(code), Some(t)) => Some(format!("{code} · {t}")),
+                        (Some(code), None) => Some(code.clone()),
+                        (None, Some(t)) => Some(t.clone()),
+                        (None, None) => None,
+                    };
+                    let synopsis = meta.episode_plot.as_deref().or(meta.plot.as_deref());
+                    let cast_line = (!meta.cast.is_empty()).then(|| meta.cast.join(", "));
+                    let dir_line = (!meta.directors.is_empty()).then(|| meta.directors.join(", "));
+                    let writer_line = (!meta.writers.is_empty()).then(|| meta.writers.join(", "));
+                    let prod_line = (!meta.producers.is_empty()).then(|| meta.producers.join(", "));
+                    card = card.child(
                         div()
                             .flex()
-                            .justify_between()
+                            .items_stretch()
                             .gap(px(12.0))
-                            .text_xs()
-                            .child(div().text_color(text_muted).child(k.to_string()))
-                            .child(div().text_color(text_primary).child(val))
+                            .p(px(10.0))
+                            .rounded(px(theme.metrics.radius_sm))
+                            .bg(surface_elevated)
+                            .children(self.media_poster.clone().map(|ri| {
+                                div()
+                                    .w(px(92.0))
+                                    .min_h(px(128.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(6.0))
+                                    .overflow_hidden()
+                                    .child(img(ri).w_full().h_full().object_fit(ObjectFit::Cover))
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div().text_sm().text_color(text_primary).child(meta_line),
+                                    )
+                                    .children(
+                                        ep_line
+                                            .map(|ep| div().text_xs().text_color(accent).child(ep)),
+                                    )
+                                    .children(synopsis.map(|plot| {
+                                        div()
+                                            .text_xs()
+                                            .text_color(text_secondary)
+                                            .child(truncate_chars(plot, 260))
+                                    }))
+                                    .children(cast_line.map(|cast| {
+                                        div()
+                                            .pt(px(2.0))
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(text_muted)
+                                            .child(format!("Cast: {cast}"))
+                                    }))
+                                    .children(dir_line.map(|d| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(text_muted)
+                                            .child(format!("Directors: {d}"))
+                                    }))
+                                    .children(writer_line.map(|w| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(text_muted)
+                                            .child(format!("Writers: {w}"))
+                                    }))
+                                    .children(prod_line.map(|p| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(text_muted)
+                                            .child(format!("Producers: {p}"))
+                                    })),
+                            ),
+                    );
+                } else if self.meta_loading {
+                    cx.notify();
+                    let phase =
+                        (self.meta_loading_started.elapsed().as_secs_f32() * 3.8).sin() * 0.5 + 0.5;
+                    let pulse = 0.35 + phase * 0.45;
+                    card = card.child(
+                        div()
+                            .flex()
+                            .items_stretch()
+                            .gap(px(12.0))
+                            .p(px(10.0))
+                            .rounded(px(theme.metrics.radius_sm))
+                            .bg(surface_elevated)
+                            .opacity(pulse)
+                            .child(
+                                div()
+                                    .w(px(92.0))
+                                    .h(px(128.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0xffffff1a)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(0.62))
+                                            .h(px(14.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgba(0xffffff1e)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(0.42))
+                                            .h(px(10.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgba(0xffffff16)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(10.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgba(0xffffff14)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(0.78))
+                                            .h(px(10.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgba(0xffffff14)),
+                                    ),
+                            ),
+                    );
+                }
+                if self.app_view == AppView::Home {
+                    if let Some(entry) = self.home.selected_entry() {
+                        let chip = |k: &str, val: String| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(theme.metrics.radius_sm))
+                                .bg(surface_elevated)
+                                .child(div().text_xs().text_color(text_muted).child(k.to_string()))
+                                .child(div().text_xs().text_color(text_primary).child(val))
+                        };
+                        let mut tiles = div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(chip("Name", truncate_chars(&entry.name, 40)))
+                            .child(chip("Size", entry.size_label.clone()))
+                            .child(chip("Modified", entry.modified_label.clone()))
+                            .child(chip(
+                                "Location",
+                                truncate_chars(
+                                    &entry.path.parent().unwrap_or(&entry.path).to_string_lossy(),
+                                    44,
+                                ),
+                            ));
+                        if let Some(meta) = self.home.meta_for(&entry.path) {
+                            if let Some(ref dur) = meta.duration_label {
+                                tiles = tiles.child(chip("Duration", dur.clone()));
+                            }
+                            if let Some(ref res) = meta.res_tag {
+                                tiles = tiles.child(chip("Quality", res.clone()));
+                            }
+                        }
+                        card = card.child(tiles);
+                    }
+                } else if let Some(ref probe) = self.last_probe {
+                    let chip = |k: &str, val: String| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(theme.metrics.radius_sm))
+                            .bg(surface_elevated)
+                            .child(div().text_xs().text_color(text_muted).child(k.to_string()))
+                            .child(div().text_xs().text_color(text_primary).child(val))
                     };
-                    card = card
-                        .child(row("Source", truncate_chars(&probe.source.to_string(), 52)))
-                        .child(row("Container", probe.container.format_name.clone()))
-                        .child(row(
+                    let mut tiles = div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(chip("Container", probe.container.format_name.clone()))
+                        .child(chip(
                             "Duration",
                             probe
                                 .container
@@ -5753,78 +6409,55 @@ impl PlayerView {
                                 .map(format_timecode)
                                 .unwrap_or_else(|| "Live".into()),
                         ))
-                        .child(row(
+                        .child(chip(
                             "Bitrate",
                             probe
                                 .container
                                 .bitrate_bps
                                 .map(|b| format!("{} kbps", b / 1000))
                                 .unwrap_or_else(|| "—".into()),
-                        ))
-                        .child(row("Video Tracks", format!("{}", probe.video_tracks.len())));
-                    for vt in &probe.video_tracks {
+                        ));
+                    if let Some(vt) = probe.video_tracks.first() {
+                        tiles = tiles
+                            .child(chip("Resolution", format!("{}×{}", vt.width, vt.height)))
+                            .child(chip("Video", vt.codec.clone()));
+                    }
+                    card = card.child(tiles);
+
+                    let audio_langs: Vec<String> = probe
+                        .audio_tracks
+                        .iter()
+                        .map(|t| {
+                            t.language
+                                .as_deref()
+                                .map(crate::online::language_name)
+                                .unwrap_or_else(|| "Unknown".into())
+                        })
+                        .collect();
+                    let sub_langs: Vec<String> = probe
+                        .subtitle_tracks
+                        .iter()
+                        .map(|t| {
+                            t.language
+                                .as_deref()
+                                .map(crate::online::language_name)
+                                .unwrap_or_else(|| "Unknown".into())
+                        })
+                        .collect();
+                    if !audio_langs.is_empty() {
                         card = card.child(
                             div()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(theme.metrics.radius_sm))
-                                .bg(surface_elevated)
                                 .text_xs()
                                 .text_color(text_secondary)
-                                .child(format!(
-                                    "#{} {} · {}×{} · {:.2} fps · HDR={}",
-                                    vt.id.0,
-                                    vt.codec,
-                                    vt.width,
-                                    vt.height,
-                                    if vt.fps_den > 0 {
-                                        f64::from(vt.fps_num) / f64::from(vt.fps_den)
-                                    } else {
-                                        0.0
-                                    },
-                                    vt.color.is_hdr()
-                                )),
+                                .child(format!("Audio: {}", audio_langs.join(", "))),
                         );
                     }
-                    card = card.child(row("Audio Tracks", format!("{}", probe.audio_tracks.len())));
-                    for at in &probe.audio_tracks {
+                    if !sub_langs.is_empty() {
                         card = card.child(
                             div()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(theme.metrics.radius_sm))
-                                .bg(surface_elevated)
                                 .text_xs()
                                 .text_color(text_secondary)
-                                .child(format!(
-                                    "#{} {} · {} Hz · {}ch ({})",
-                                    at.id.0,
-                                    at.codec,
-                                    at.sample_rate_hz,
-                                    at.channels,
-                                    at.language.as_deref().unwrap_or("und")
-                                )),
-                        );
-                    }
-                    card = card.child(row(
-                        "Subtitle Tracks",
-                        format!("{}", probe.subtitle_tracks.len()),
-                    ));
-                    for st in &probe.subtitle_tracks {
-                        card = card.child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(theme.metrics.radius_sm))
-                                .bg(surface_elevated)
-                                .text_xs()
-                                .text_color(text_secondary)
-                                .child(format!(
-                                    "#{} {:?} ({})",
-                                    st.id.0,
-                                    st.format,
-                                    st.language.as_deref().unwrap_or("und")
-                                )),
+                                .child(format!("Subtitles: {}", sub_langs.join(", "))),
                         );
                     }
                 } else {
@@ -7124,11 +7757,13 @@ impl Render for PlayerView {
 
         // Frosted VLC Top Menu Bar + drag titlebar + tabs + window controls.
         if show_menu {
-            let active_title = self
+            let full_active_title = self
                 .tabs
                 .get(self.active_tab)
-                .map(|t| truncate_chars(&t.title, 26))
-                .unwrap_or_else(|| "veela".into());
+                .filter(|t| t.source.is_some())
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            let active_title = full_active_title.clone();
 
             let rec_badge = self.recorder.is_some().then(|| {
                 let elapsed = self
@@ -7161,6 +7796,7 @@ impl Render for PlayerView {
                 let open = self.open_menu == Some(m);
                 div()
                     .id(SharedString::from(format!("tmenu-{}", m.label())))
+                    .flex_shrink_0()
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(theme.metrics.radius_sm))
@@ -7199,11 +7835,15 @@ impl Render for PlayerView {
 
             let mut left_group = div()
                 .flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(px(4.0))
                 .child(
                     div()
                         .id("title-drag")
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -7228,13 +7868,17 @@ impl Render for PlayerView {
                 .children(menu_buttons)
                 .children(rec_badge);
 
-            if vp_w >= 1060.0 {
+            if vp_w >= 1060.0 && !active_title.is_empty() {
                 left_group = left_group.child(
                     div()
                         .id("title-now-playing")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .pl(px(8.0))
                         .text_xs()
                         .text_color(text_muted)
+                        .tooltip(full_text_tooltip(full_active_title, &theme))
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                             window.start_window_move();
                         })
@@ -7242,8 +7886,15 @@ impl Render for PlayerView {
                 );
             }
 
-            let mut right_group = div().flex().items_center().gap(px(4.0));
+            let mut right_group = div().flex().flex_shrink_0().items_center().gap(px(4.0));
 
+            let mut tabs_strip = div()
+                .id("tabs-strip")
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .max_w(px(260.0))
+                .overflow_x_scroll();
             if self.tabs.len() > 1 {
                 for (i, tab) in self.tabs.iter().enumerate() {
                     let is_active = i == self.active_tab;
@@ -7258,10 +7909,15 @@ impl Render for PlayerView {
                         text_secondary
                     };
                     let full_label = tab.title.clone();
-                    let label = truncate_chars(&full_label, 14);
+                    let label = truncate_chars(&full_label, 12);
                     let mut tab_el = div()
                         .id(SharedString::from(format!("tab-{i}")))
-                        .px(px(8.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .pl(px(9.0))
+                        .pr(px(5.0))
                         .py(px(2.0))
                         .rounded(px(theme.metrics.radius_pill))
                         .bg(pill_bg)
@@ -7275,46 +7931,177 @@ impl Render for PlayerView {
                             view.activate_tab(i);
                             cx.notify();
                         }))
-                        .child(label.clone());
+                        .child(label.clone())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("tab-close-{i}")))
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .text_xs()
+                                .text_color(text_muted)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(0xffffff1a)).text_color(text_primary))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.activate_tab(i);
+                                    view.execute_action("tab.close", window, cx);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        );
                     if label != full_label {
                         tab_el = tab_el.tooltip(full_text_tooltip(full_label, &theme));
                     }
-                    right_group = right_group.child(tab_el);
+                    tabs_strip = tabs_strip.child(tab_el);
                 }
             }
+            if self.tabs.len() > 1 {
+                right_group = right_group.child(tabs_strip);
+            }
+
+            right_group = right_group.child(
+                div()
+                    .id("tab-new-btn")
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .mr(px(4.0))
+                    .rounded(px(theme.metrics.radius_sm))
+                    .text_xs()
+                    .text_color(text_muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(surface_elevated).text_color(text_primary))
+                    .tooltip(full_text_tooltip("New Tab (Ctrl+N)".into(), &theme))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.execute_action("tab.new", window, cx);
+                        cx.notify();
+                    }))
+                    .child("+"),
+            );
 
             right_group = right_group
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(1.0))
+                        .p(px(1.0))
+                        .mr(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(surface_elevated)
+                        .border_1()
+                        .border_color(to_gpui(c.border_subtle))
+                        .child(
+                            div()
+                                .id("topbar-view-home")
+                                .px(px(8.0))
+                                .py(px(1.0))
+                                .rounded(px(999.0))
+                                .text_xs()
+                                .cursor_pointer()
+                                .bg(if self.app_view == AppView::Home {
+                                    to_gpui(c.window_bg)
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .border_1()
+                                .border_color(if self.app_view == AppView::Home {
+                                    accent
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .text_color(if self.app_view == AppView::Home {
+                                    text_primary
+                                } else {
+                                    text_muted
+                                })
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.app_view = AppView::Home;
+                                    v.home.context_menu = None;
+                                    cx.notify();
+                                }))
+                                .child("Home"),
+                        )
+                        .child(
+                            div()
+                                .id("topbar-view-player")
+                                .px(px(8.0))
+                                .py(px(1.0))
+                                .rounded(px(999.0))
+                                .text_xs()
+                                .cursor_pointer()
+                                .bg(if self.app_view == AppView::Player {
+                                    to_gpui(c.window_bg)
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .border_1()
+                                .border_color(if self.app_view == AppView::Player {
+                                    accent
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .text_color(if self.app_view == AppView::Player {
+                                    text_primary
+                                } else {
+                                    text_muted
+                                })
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.app_view = AppView::Player;
+                                    v.home.context_menu = None;
+                                    cx.notify();
+                                }))
+                                .child("Player"),
+                        ),
+                )
+                .child(
+                    div()
                         .id("btn-min")
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .w(px(28.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(theme.metrics.radius_sm))
-                        .text_xs()
                         .cursor_pointer()
                         .hover(|s| s.bg(surface_elevated))
                         .on_click(|_, window, _| window.minimize_window())
-                        .child("—"),
+                        .child(div().w(px(10.0)).h(px(1.5)).bg(text_primary)),
                 )
                 .child(
                     div()
                         .id("btn-max")
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .w(px(28.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(theme.metrics.radius_sm))
-                        .text_xs()
                         .cursor_pointer()
                         .hover(|s| s.bg(surface_elevated))
                         .on_click(|_, window, _| window.zoom_window())
-                        .child("□"),
+                        .child(
+                            div()
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .border_1()
+                                .border_color(text_primary),
+                        ),
                 )
                 .child(
                     div()
                         .id("btn-close")
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .w(px(28.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(theme.metrics.radius_sm))
-                        .text_xs()
+                        .text_sm()
                         .cursor_pointer()
                         .hover(|s| s.bg(to_gpui(c.danger)))
                         .on_click(|_, _, cx: &mut App| cx.quit())
@@ -7342,6 +8129,309 @@ impl Render for PlayerView {
                 .child(drag_spacer)
                 .child(right_group);
             root = root.child(top_bar);
+        }
+
+        // Non-blocking "Connecting to stream…" pill with Cancel during Probing.
+        if self.state == PlaybackState::Probing && self.app_view == AppView::Player {
+            root = root.child(
+                div()
+                    .id("connecting-pill")
+                    .absolute()
+                    .top(px(48.0))
+                    .left(px(16.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(999.0))
+                    .bg(glass)
+                    .border_1()
+                    .border_color(to_gpui(c.border_strong))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_primary)
+                            .child("Connecting to stream…"),
+                    )
+                    .child(
+                        div()
+                            .id("connecting-cancel")
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(999.0))
+                            .bg(surface_elevated)
+                            .text_xs()
+                            .text_color(text_secondary)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(text_primary))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                let _ = v.handle.send(PlaybackCommand::Stop);
+                                v.state = PlaybackState::Idle;
+                                v.show_osd("Cancelled stream connect");
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    ),
+            );
+        }
+
+        // Dismissible structured error banner in Player view (Retry, Copy, Dismiss).
+        if self.app_view == AppView::Player
+            && let Some(err) = self.last_error.clone()
+        {
+            let err_copy = err.clone();
+            let retry_src = self
+                .tabs
+                .get(self.active_tab)
+                .and_then(|t| t.source.clone());
+            root = root.child(
+                div()
+                    .id("player-err-banner")
+                    .absolute()
+                    .top(px(46.0))
+                    .left(px(16.0))
+                    .right(px(16.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(theme.metrics.radius_md))
+                    .bg(rgba(0xdc26262e))
+                    .border_1()
+                    .border_color(rgba(0xef444466))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(text_primary)
+                            .child(format!("Error: {err}")),
+                    )
+                    .children(retry_src.map(|src| {
+                        div()
+                            .id("player-err-retry")
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0xffffff20))
+                            .text_xs()
+                            .text_color(text_primary)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.last_error = None;
+                                v.open_in_tab(src.clone(), false);
+                                cx.notify();
+                            }))
+                            .child("Retry")
+                    }))
+                    .child(
+                        div()
+                            .id("player-err-copy")
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0xffffff18))
+                            .text_xs()
+                            .text_color(text_primary)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(err_copy.clone()));
+                            }))
+                            .child("Copy"),
+                    )
+                    .child(
+                        div()
+                            .id("player-err-dismiss")
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_xs()
+                            .text_color(text_primary)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xffffff18)))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.last_error = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+
+        if self.state == PlaybackState::Paused {
+            if self.paused_at.is_none() {
+                self.paused_at = Some(Instant::now());
+            }
+        } else {
+            self.paused_at = None;
+        }
+
+        // Rich vivid Pause Overlay: wait 10s after pausing, then smoothly fade in over 650ms.
+        let pause_elapsed = self
+            .paused_at
+            .map(|at| at.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
+        let pause_delay = 10.0_f32;
+        let pause_fade_dur = 0.65_f32;
+        let pause_alpha = if pause_elapsed <= pause_delay {
+            0.0
+        } else {
+            let t = ((pause_elapsed - pause_delay) / pause_fade_dur).clamp(0.0, 1.0);
+            1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+        };
+        if self.app_view == AppView::Player
+            && self.state == PlaybackState::Paused
+            && !is_idle
+            && self.active_modal.is_none()
+            && !self.palette_open
+            && !self.library_open
+            && !self.playlist_open
+            && !self.eq_open
+            && self.open_menu.is_none()
+            && self.media_metadata.is_some()
+            && pause_alpha < 1.0
+        {
+            cx.notify();
+        }
+        if pause_alpha > 0.005
+            && self.app_view == AppView::Player
+            && self.state == PlaybackState::Paused
+            && !is_idle
+            && self.active_modal.is_none()
+            && !self.palette_open
+            && !self.library_open
+            && !self.playlist_open
+            && !self.eq_open
+            && self.open_menu.is_none()
+            && let Some(ref meta) = self.media_metadata
+        {
+            let title_line = match (&meta.year, &meta.rating) {
+                (Some(y), Some(r)) => format!("{} ({y}) · ★ {r}", meta.title),
+                (Some(y), None) => format!("{} ({y})", meta.title),
+                (None, Some(r)) => format!("{} · ★ {r}", meta.title),
+                (None, None) => meta.title.clone(),
+            };
+            let ep_line = match (&meta.episode_code, &meta.episode_title) {
+                (Some(code), Some(t)) => Some(format!("{code} · {t}")),
+                (Some(code), None) => Some(code.clone()),
+                (None, Some(t)) => Some(t.clone()),
+                (None, None) => None,
+            };
+            let synopsis = meta.episode_plot.as_deref().or(meta.plot.as_deref());
+            let cast_line = (!meta.cast.is_empty()).then(|| meta.cast.join(", "));
+            let bg_alpha_u32 = (pause_alpha * 184.0).round().clamp(0.0, 255.0) as u32;
+            let slide_y = (1.0 - pause_alpha) * 14.0;
+            root = root.child(
+                div()
+                    .id("pause-rich-overlay")
+                    .absolute()
+                    .top(px(36.0))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .bg(rgba(0x0a0a0c00 | bg_alpha_u32))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(48.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            let _ = v.handle.send(PlaybackCommand::Play);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(760.0))
+                            .pt(px(slide_y))
+                            .opacity(pause_alpha)
+                            .flex()
+                            .items_center()
+                            .gap(px(28.0))
+                            .children(self.media_poster.clone().map(|ri| {
+                                div()
+                                    .w(px(136.0))
+                                    .h(px(204.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(12.0))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(rgba(0xffffff33))
+                                    .child(img(ri).w_full().h_full().object_fit(ObjectFit::Cover))
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div().text_xl().text_color(rgb(0xfafafa)).child(title_line),
+                                    )
+                                    .children(
+                                        ep_line
+                                            .map(|ep| div().text_sm().text_color(accent).child(ep)),
+                                    )
+                                    .children(synopsis.map(|plot| {
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgba(0xf0f0f0dd))
+                                            .child(truncate_chars(plot, 340))
+                                    }))
+                                    .children(cast_line.map(|cast| {
+                                        div()
+                                            .pt(px(4.0))
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgba(0xd0d0d0bb))
+                                            .child(format!("Cast: {cast}"))
+                                    }))
+                                    .children((!meta.directors.is_empty()).then(|| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgba(0xc0c0c0aa))
+                                            .child(format!(
+                                                "Directors: {}",
+                                                meta.directors.join(", ")
+                                            ))
+                                    }))
+                                    .children((!meta.writers.is_empty()).then(|| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgba(0xc0c0c0aa))
+                                            .child(format!("Writers: {}", meta.writers.join(", ")))
+                                    }))
+                                    .children((!meta.producers.is_empty()).then(|| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgba(0xc0c0c0aa))
+                                            .child(format!(
+                                                "Producers: {}",
+                                                meta.producers.join(", ")
+                                            ))
+                                    })),
+                            ),
+                    ),
+            );
         }
 
         // Empty-state or Audio-only studio card.
@@ -8059,45 +9149,6 @@ impl Render for PlayerView {
             );
         }
 
-        // Floating hover keyframe thumbnail preview above seek track.
-        if let Some(hover_us) = self.hover_us
-            && show_hud
-        {
-            let card_w = 180.0_f32;
-            let left = (self.hover_x - card_w * 0.5).clamp(16.0, (vp_w - card_w - 16.0).max(16.0));
-            let mut card = div()
-                .absolute()
-                .bottom(px(82.0))
-                .left(px(left))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.0))
-                .p(px(6.0))
-                .rounded(px(theme.metrics.radius_md))
-                .bg(glass)
-                .border_1()
-                .border_color(border)
-                .shadow(shadows_pop.clone());
-
-            if let Some((_, ref thumb)) = self.hover_thumb {
-                card = card.child(
-                    img(ImageSource::Render(Arc::clone(thumb)))
-                        .w(px(card_w - 12.0))
-                        .h(px(94.0))
-                        .object_fit(ObjectFit::Cover)
-                        .rounded(px(theme.metrics.radius_sm)),
-                );
-            }
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(text_primary)
-                    .child(format_timecode(hover_us)),
-            );
-            root = root.child(card);
-        }
-
         // Transient OSD feedback toast (top-center).
         if let Some((ref msg, _)) = self.osd_message {
             let osd_top = if show_menu { 52.0 } else { 22.0 };
@@ -8367,6 +9418,7 @@ impl Render for PlayerView {
                     .left(px(16.0))
                     .bottom(px(86.0))
                     .w(px(330.0))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -8393,6 +9445,10 @@ impl Render for PlayerView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .truncate()
                             .px(px(10.0))
                             .py(px(6.0))
                             .rounded(px(theme.metrics.radius_sm))
@@ -8410,11 +9466,14 @@ impl Render for PlayerView {
                     )
                     .child(
                         div()
+                            .id("library-rows-scroll")
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
                             .flex_1()
-                            .overflow_hidden()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_y_scroll()
                             .children(rows),
                     )
                     .children(archive_block)
@@ -8891,7 +9950,7 @@ impl Render for PlayerView {
             && (self.context_menu_pos.is_some() || self.ctx_anim > 0.01)
         {
             let ctx_a = self.ctx_anim.clamp(0.0, 1.0);
-            let menu_w = 220.0_f32;
+            let menu_w = 248.0_f32;
             let left = cx_x.clamp(12.0, (vp_w - menu_w - 12.0).max(12.0));
             let top = cx_y.clamp(12.0, (vp_h - 290.0).max(12.0));
             let items: [(&str, &str, &str); 9] = [
@@ -8934,6 +9993,10 @@ impl Render for PlayerView {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(10.0))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .px(px(10.0))
                         .py(px(5.0))
                         .rounded(px(theme.metrics.radius_sm))
@@ -8952,8 +10015,22 @@ impl Render for PlayerView {
                             }
                             window_focus_and_notify(v, w, cx);
                         }))
-                        .child(div().text_xs().text_color(text_primary).child(lbl))
-                        .child(div().text_xs().text_color(text_muted).child(key_lbl)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(text_primary)
+                                .child(lbl),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(text_muted)
+                                .child(key_lbl),
+                        ),
                 );
             }
             root = root.child(wrap_blur_measure(
@@ -8965,6 +10042,49 @@ impl Render for PlayerView {
 
         if self.playlist_open || self.pl_anim > 0.01 {
             root = root.child(self.render_playlist_panel(&theme, vp_w, cx));
+        }
+
+        // Floating hover keyframe thumbnail preview above seek track (above resume pill!).
+        if let Some(hover_us) = self.hover_us
+            && show_hud
+        {
+            let card_w = 180.0_f32;
+            let left = (self.hover_x - card_w * 0.5).clamp(16.0, (vp_w - card_w - 16.0).max(16.0));
+            let mut card = div()
+                .absolute()
+                .bottom(px(82.0))
+                .left(px(left))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .p(px(6.0))
+                .rounded(px(theme.metrics.radius_md))
+                .bg(glass)
+                .border_1()
+                .border_color(border)
+                .shadow(shadows_pop.clone());
+
+            if let Some((_, ref thumb)) = self.hover_thumb {
+                card = card.child(
+                    img(ImageSource::Render(Arc::clone(thumb)))
+                        .w(px(card_w - 12.0))
+                        .h(px(94.0))
+                        .object_fit(ObjectFit::Cover)
+                        .rounded(px(theme.metrics.radius_sm)),
+                );
+            }
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(text_primary)
+                    .child(format_timecode(hover_us)),
+            );
+            root = root.child(card);
+        }
+
+        if self.app_view == AppView::Home {
+            root = root.child(self.render_home_overlay(cx));
         }
 
         if let Some(menu) = self.open_menu.or(self.last_menu)
@@ -9352,7 +10472,1509 @@ impl Render for PlayerView {
             }
         }
 
+        let is_max = window.is_maximized();
+        let win_key = (vp_w.round() as u32, vp_h.round() as u32, is_max);
+        if win_key.0 >= 480 && win_key.1 >= 300 && self.last_saved_window != win_key {
+            self.last_saved_window = win_key;
+            save_window_state(&PersistedWindowState {
+                width: vp_w,
+                height: vp_h,
+                maximized: is_max,
+            });
+        }
+
+        // Client-side edge & corner resize handles for smooth Wayland resizing.
+        root = root
+            .child(
+                div()
+                    .id("resize-top")
+                    .cursor(gpui::CursorStyle::ResizeUpDown)
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .h(px(4.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::Top);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-tl")
+                    .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::TopLeft);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-tr")
+                    .cursor(gpui::CursorStyle::ResizeUpRightDownLeft)
+                    .absolute()
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::TopRight);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-left")
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .absolute()
+                    .top(px(8.0))
+                    .bottom(px(12.0))
+                    .left(px(0.0))
+                    .w(px(5.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::Left);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-right")
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .absolute()
+                    .top(px(8.0))
+                    .bottom(px(12.0))
+                    .right(px(0.0))
+                    .w(px(5.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::Right);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-bottom")
+                    .cursor(gpui::CursorStyle::ResizeUpDown)
+                    .absolute()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(0.0))
+                    .h(px(5.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::Bottom);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-bl")
+                    .cursor(gpui::CursorStyle::ResizeUpRightDownLeft)
+                    .absolute()
+                    .left(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::BottomLeft);
+                    }),
+            )
+            .child(
+                div()
+                    .id("resize-br")
+                    .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+                    .absolute()
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.start_window_resize(ResizeEdge::BottomRight);
+                    }),
+            );
+
         root
+    }
+}
+
+impl PlayerView {
+    fn render_home_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_dir = self.home.current_dir.clone();
+        let can_back = self.home.can_go_back();
+        let can_fwd = self.home.can_go_forward();
+        let show_all = self.home.show_all_files;
+        let sort = self.home.sort;
+        let view_mode = self.home.view_mode;
+        let selected = self.home.selected;
+
+        let theme = self.current_theme();
+        let c = &theme.colors;
+        let amber = to_gpui(c.accent);
+        let amber_bg = rgba(0xe59d5224);
+        let panel_bg = to_gpui(c.window_bg);
+        let sidebar_bg = to_gpui(c.surface_bg);
+        let card_bg = to_gpui(c.surface_elevated);
+        let border_subtle = to_gpui(c.border_subtle);
+
+        let sort_arrow = |field: crate::home_view::HomeSortField| -> &'static str {
+            if sort.field == field {
+                if sort.ascending { " ▲" } else { " ▼" }
+            } else {
+                ""
+            }
+        };
+
+        // Left sidebar: PLACES & DRIVES
+        let mut sidebar = div()
+            .id("home-sidebar")
+            .w(px(176.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(sidebar_bg)
+            .border_r_1()
+            .border_color(border_subtle)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(10.0))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_xs()
+                    .text_color(rgb(0x8a8580))
+                    .child("PLACES"),
+            );
+
+        for (idx, (label, path)) in crate::home_view::quick_places().into_iter().enumerate() {
+            let active = cur_dir == path;
+            let nav_path = path.clone();
+            sidebar = sidebar.child(
+                div()
+                    .id(SharedString::from(format!("home-place-{idx}")))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(if active {
+                        rgba(0xffffff12)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(rgba(0xffffff0f)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.home.navigate(nav_path.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded(px(2.0))
+                            .flex_shrink_0()
+                            .bg(if active { amber } else { rgb(0x6e6a65) }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if active { rgb(0xf5f2ef) } else { rgb(0xc4bfb9) })
+                            .child(label),
+                    ),
+            );
+        }
+
+        for (idx, pin_path) in self.home.pinned_dirs.clone().into_iter().enumerate() {
+            let active = cur_dir == pin_path;
+            let label = pin_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Pinned")
+                .to_string();
+            let nav_path = pin_path.clone();
+            sidebar = sidebar.child(
+                div()
+                    .id(SharedString::from(format!("home-pin-{idx}")))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(if active {
+                        rgba(0xffffff12)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(rgba(0xffffff0f)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.home.navigate(nav_path.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(amber),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if active {
+                                to_gpui(c.text_primary)
+                            } else {
+                                to_gpui(c.text_muted)
+                            })
+                            .child(label),
+                    ),
+            );
+        }
+
+        sidebar = sidebar.child(
+            div()
+                .mt(px(10.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .text_xs()
+                .text_color(rgb(0x8a8580))
+                .child("DRIVES"),
+        );
+
+        let text_primary = to_gpui(c.text_primary);
+        let text_muted = to_gpui(c.text_muted);
+
+        for (idx, drive) in self.home.drives.clone().into_iter().enumerate() {
+            let is_mounted = drive.path.is_some();
+            let active = drive.path.as_ref().is_some_and(|p| cur_dir == *p);
+            let label = drive.label.clone();
+            let size_badge = drive.size.clone();
+            let dev_path = drive.path.clone();
+            let dev_node = drive.device.clone();
+            sidebar = sidebar.child(
+                div()
+                    .id(SharedString::from(format!("home-drive-{idx}")))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(if active {
+                        rgba(0xffffff12)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(rgba(0xffffff0f)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(ref p) = dev_path {
+                            v.home.navigate(p.clone());
+                        } else if let Some(ref dev) = dev_node {
+                            v.show_osd(format!("Mounting {label}…"));
+                            v.home.request_mount(label.clone(), dev.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(if active {
+                                amber
+                            } else if is_mounted {
+                                text_muted
+                            } else {
+                                rgba(0x8a858066)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if active { text_primary } else { text_muted })
+                            .child(drive.label),
+                    )
+                    .children(size_badge.map(|sz| {
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(text_muted)
+                            .child(sz)
+                    })),
+            );
+        }
+
+        // Interactive breadcrumb bar (or editable path bar via Ctrl+L / click)
+        let mut crumb_bar = div()
+            .id("home-crumb-bar")
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(rgb(0x211f1d))
+            .border_1()
+            .border_color(if self.home.path_editing {
+                amber
+            } else {
+                border_subtle
+            })
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .on_click(cx.listener(|v, _, _, cx| {
+                if !v.home.path_editing {
+                    let path = v.home.current_dir.to_string_lossy().into_owned();
+                    v.home.path_input_state.set(path, true);
+                    v.home.path_editing = true;
+                    cx.notify();
+                }
+            }));
+
+        if self.home.path_editing {
+            let display = self.home.path_input_state.display_with_caret();
+            crumb_bar = crumb_bar.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .px(px(2.0))
+                    .rounded(px(3.0))
+                    .bg(if self.home.path_input_state.select_all {
+                        amber_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .text_color(rgb(0xf5f2ef))
+                    .child(display),
+            );
+        } else {
+            let crumbs = crate::home_view::breadcrumbs(&cur_dir);
+            let crumb_len = crumbs.len();
+            // Smart truncation: collapse deep middle segments into "…" while keeping root + last 2 segments.
+            let visible_crumbs: Vec<Option<(usize, String, PathBuf)>> = if crumb_len > 4 {
+                let mut v = Vec::with_capacity(4);
+                v.push(Some((0, crumbs[0].0.clone(), crumbs[0].1.clone())));
+                v.push(None); // ellipsis placeholder
+                for (offset, item) in crumbs[crumb_len - 2..].iter().enumerate() {
+                    let orig_i = crumb_len - 2 + offset;
+                    v.push(Some((orig_i, item.0.clone(), item.1.clone())));
+                }
+                v
+            } else {
+                crumbs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (l, p))| Some((i, l, p)))
+                    .collect()
+            };
+            let vis_len = visible_crumbs.len();
+            for (pos, entry) in visible_crumbs.into_iter().enumerate() {
+                if pos > 0 {
+                    crumb_bar = crumb_bar.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x706b66))
+                            .flex_shrink_0()
+                            .child("›"),
+                    );
+                }
+                if let Some((i, label, path)) = entry {
+                    let is_last = pos + 1 == vis_len;
+                    let nav_path = path.clone();
+                    let full_lbl = label.clone();
+                    let mut seg = div()
+                        .id(SharedString::from(format!("home-crumb-{i}")))
+                        .text_xs()
+                        .text_color(if is_last {
+                            rgb(0xf5f2ef)
+                        } else {
+                            rgb(0xb0aba5)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(0xf5f2ef)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.home.navigate(nav_path.clone());
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(label);
+                    if is_last {
+                        seg = seg
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(full_text_tooltip(full_lbl, theme));
+                    } else {
+                        seg = seg.flex_shrink_0();
+                    }
+                    crumb_bar = crumb_bar.child(seg);
+                } else {
+                    crumb_bar = crumb_bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(0x706b66))
+                            .child("…"),
+                    );
+                }
+            }
+        }
+
+        // Top toolbar
+        let toolbar = div()
+            .w_full()
+            .min_w_0()
+            .px(px(12.0))
+            .py(px(8.0))
+            .bg(sidebar_bg)
+            .border_b_1()
+            .border_color(border_subtle)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("home-back")
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba(0xffffff10)))
+                    .text_xs()
+                    .text_color(if can_back {
+                        rgb(0xf5f2ef)
+                    } else {
+                        rgb(0x5e5a55)
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.home.go_back();
+                        cx.notify();
+                    }))
+                    .child("←"),
+            )
+            .child(
+                div()
+                    .id("home-fwd")
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba(0xffffff10)))
+                    .text_xs()
+                    .text_color(if can_fwd {
+                        rgb(0xf5f2ef)
+                    } else {
+                        rgb(0x5e5a55)
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.home.go_forward();
+                        cx.notify();
+                    }))
+                    .child("→"),
+            )
+            .child(
+                div()
+                    .id("home-up")
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba(0xffffff10)))
+                    .text_xs()
+                    .text_color(rgb(0xf5f2ef))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.home.go_up();
+                        cx.notify();
+                    }))
+                    .child("↑"),
+            )
+            .child(crumb_bar)
+            .child(
+                div()
+                    .id("home-filter-box")
+                    .w(px(150.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(if self.home.filter_editing {
+                        amber
+                    } else {
+                        border_subtle
+                    })
+                    .text_xs()
+                    .text_color(
+                        if self.home.filter.is_empty() && !self.home.filter_editing {
+                            text_muted
+                        } else {
+                            text_primary
+                        },
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.home.path_editing = false;
+                        v.home.filter_editing = true;
+                        v.home.filter_input_state.select_all = false;
+                        cx.notify();
+                    }))
+                    .child(if self.home.filter_editing {
+                        self.home.filter_input_state.display_with_caret()
+                    } else if self.home.filter.is_empty() {
+                        "Filter folder…".to_string()
+                    } else {
+                        self.home.filter.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(border_subtle)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("home-mode-grid")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_xs()
+                            .bg(if view_mode == crate::home_view::HomeViewMode::Grid {
+                                amber
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if view_mode == crate::home_view::HomeViewMode::Grid {
+                                rgb(0x161412)
+                            } else {
+                                rgb(0xc4bfb9)
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.home.view_mode = crate::home_view::HomeViewMode::Grid;
+                                cx.notify();
+                            }))
+                            .child("Grid"),
+                    )
+                    .child(
+                        div()
+                            .id("home-mode-list")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .text_xs()
+                            .bg(if view_mode == crate::home_view::HomeViewMode::List {
+                                amber
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if view_mode == crate::home_view::HomeViewMode::List {
+                                rgb(0x161412)
+                            } else {
+                                rgb(0xc4bfb9)
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.home.view_mode = crate::home_view::HomeViewMode::List;
+                                cx.notify();
+                            }))
+                            .child("List"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("home-show-all")
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(if show_all { amber_bg } else { rgba(0x00000000) })
+                    .text_xs()
+                    .text_color(if show_all { amber } else { rgb(0xb0aba5) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.home.show_all_files = !v.home.show_all_files;
+                        v.home.reload();
+                        cx.notify();
+                    }))
+                    .child(if show_all {
+                        "☑ Show all files"
+                    } else {
+                        "☐ Show all files"
+                    }),
+            );
+
+        // Main content area: Grid OR List view
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+
+        if view_mode == crate::home_view::HomeViewMode::List {
+            content = content.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(18.0))
+                    .py(px(6.0))
+                    .bg(sidebar_bg)
+                    .border_b_1()
+                    .border_color(border_subtle)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .id("home-col-name")
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(rgb(0xb8b2ab))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.home.toggle_sort(crate::home_view::HomeSortField::Name);
+                                cx.notify();
+                            }))
+                            .child(format!(
+                                "Name{}",
+                                sort_arrow(crate::home_view::HomeSortField::Name)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("home-col-size")
+                            .w(px(90.0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(0xb8b2ab))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.home.toggle_sort(crate::home_view::HomeSortField::Size);
+                                cx.notify();
+                            }))
+                            .child(format!(
+                                "Size{}",
+                                sort_arrow(crate::home_view::HomeSortField::Size)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("home-col-modified")
+                            .w(px(100.0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(0xb8b2ab))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.home
+                                    .toggle_sort(crate::home_view::HomeSortField::Modified);
+                                cx.notify();
+                            }))
+                            .child(format!(
+                                "Modified{}",
+                                sort_arrow(crate::home_view::HomeSortField::Modified)
+                            )),
+                    ),
+            );
+
+            let mut list = div()
+                .id("home-file-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.home.scroll_handle)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(8.0));
+
+            for (fi, &ei) in self.home.filtered.iter().enumerate() {
+                let entry = &self.home.entries[ei];
+                let is_sel = fi == selected;
+                let thumb = self.home.thumbnail_for(&entry.path);
+                let path_click = entry.path.clone();
+                let is_dir = entry.is_dir;
+                let name_lbl = entry.name.clone();
+                let size_lbl = entry.size_label.clone();
+                let mod_lbl = entry.modified_label.clone();
+
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("home-row-{fi}")))
+                        .w_full()
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(if is_sel { amber_bg } else { rgba(0x00000000) })
+                        .hover(|s| s.bg(rgba(0xffffff10)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+                            v.home.selected = fi;
+                            v.home.context_menu = None;
+                            if ev.click_count() >= 2 {
+                                if is_dir {
+                                    v.home.navigate(path_click.clone());
+                                } else {
+                                    v.open_in_tab(
+                                        MediaSource::LocalFile(path_click.clone()),
+                                        false,
+                                    );
+                                    v.app_view = AppView::Player;
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                                v.home.selected = fi;
+                                v.home.context_menu =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y), ei));
+                                v.home.context_menu_opened_at = Some(Instant::now());
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(crate::home_view::entry_icon(entry, thumb))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(0xf5f2ef))
+                                        .child(name_lbl),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(0xa8a29b))
+                                .child(size_lbl),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(0xa8a29b))
+                                .child(mod_lbl),
+                        ),
+                );
+            }
+            content = content.child(list);
+        } else {
+            // Grid view (symmetric centered container; cards stay left-aligned inside each row).
+            let grid_vp_w =
+                (f32::from(self.home.scroll_handle.bounds().size.width) - 32.0).max(200.0);
+            let grid_cols = (((grid_vp_w + 14.0) / 214.0).floor() as usize).max(1);
+            let grid_inner_w =
+                grid_cols as f32 * 200.0 + (grid_cols.saturating_sub(1)) as f32 * 14.0;
+            let mut grid = div()
+                .w(px(grid_inner_w))
+                .mx_auto()
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .gap(px(14.0));
+
+            for (fi, &ei) in self.home.filtered.iter().enumerate() {
+                let entry = &self.home.entries[ei];
+                let is_sel = fi == selected;
+                let thumb = self
+                    .home
+                    .poster_for(&entry.path)
+                    .or_else(|| self.home.thumbnail_for(&entry.path));
+                let path_click = entry.path.clone();
+                let is_dir = entry.is_dir;
+                let name_lbl = entry.name.clone();
+                let meta = self.home.meta_for(&entry.path);
+                let duration_badge =
+                    meta.and_then(|m| m.duration_label.clone())
+                        .unwrap_or_else(|| {
+                            if is_dir {
+                                String::new()
+                            } else {
+                                entry.size_label.clone()
+                            }
+                        });
+                let res_tag = meta.and_then(|m| m.res_tag.clone());
+
+                let thumb_box = if is_dir {
+                    div()
+                        .w_full()
+                        .h(px(106.0))
+                        .rounded(px(6.0))
+                        .bg(sidebar_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::home_view::folder_icon(0xe59d52))
+                        .into_any_element()
+                } else if let Some(ri) = thumb {
+                    div()
+                        .w_full()
+                        .h(px(106.0))
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .bg(rgb(0x11100f))
+                        .relative()
+                        .child(img(ri).w_full().h_full().object_fit(ObjectFit::Cover))
+                        .children(res_tag.map(|tag| {
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(6.0))
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(rgba(0x000000b8))
+                                .text_xs()
+                                .text_color(amber)
+                                .child(tag)
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(6.0))
+                                .bottom(px(6.0))
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(rgba(0x000000b8))
+                                .text_xs()
+                                .text_color(rgb(0xf5f2ef))
+                                .child(duration_badge),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .h(px(106.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(0x2a2724))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .relative()
+                        .child(div().text_lg().text_color(rgb(0x8a8580)).child("▶"))
+                        .children(res_tag.map(|tag| {
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(6.0))
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(rgba(0x000000b8))
+                                .text_xs()
+                                .text_color(amber)
+                                .child(tag)
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(8.0))
+                                .bottom(px(6.0))
+                                .text_xs()
+                                .text_color(rgb(0xb8b2ab))
+                                .child(duration_badge),
+                        )
+                        .into_any_element()
+                };
+
+                grid = grid.child(
+                    div()
+                        .id(SharedString::from(format!("home-card-{fi}")))
+                        .w(px(200.0))
+                        .flex_shrink_0()
+                        .p(px(8.0))
+                        .rounded(px(10.0))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(if is_sel { amber } else { border_subtle })
+                        .hover(|s| s.border_color(if is_sel { amber } else { rgba(0xffffff30) }))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
+                            v.home.selected = fi;
+                            v.home.context_menu = None;
+                            if ev.click_count() >= 2 {
+                                if is_dir {
+                                    v.home.navigate(path_click.clone());
+                                } else {
+                                    v.open_in_tab(
+                                        MediaSource::LocalFile(path_click.clone()),
+                                        false,
+                                    );
+                                    v.app_view = AppView::Player;
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                                v.home.selected = fi;
+                                v.home.context_menu =
+                                    Some((f32::from(ev.position.x), f32::from(ev.position.y), ei));
+                                v.home.context_menu_opened_at = Some(Instant::now());
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(thumb_box)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(0xf5f2ef))
+                                .child(name_lbl),
+                        ),
+                );
+            }
+            content = content.child(
+                div()
+                    .id("home-file-grid")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.home.scroll_handle)
+                    .p(px(16.0))
+                    .child(grid),
+            );
+        }
+
+        // Explicit themed scrollbar indicator on the right edge when content overflows.
+        let scroll_max_y = f32::from(self.home.scroll_handle.max_offset().y);
+        let scroll_vp_h = f32::from(self.home.scroll_handle.bounds().size.height);
+        let scroll_cur_y =
+            (-f32::from(self.home.scroll_handle.offset().y)).clamp(0.0, scroll_max_y.max(0.0));
+        if scroll_max_y > 1.0 && scroll_vp_h > 40.0 {
+            let total_h = scroll_vp_h + scroll_max_y;
+            let track_h = (scroll_vp_h - 8.0).max(24.0);
+            let thumb_h = ((scroll_vp_h / total_h) * track_h).clamp(28.0, track_h);
+            let thumb_y = (scroll_cur_y / scroll_max_y) * (track_h - thumb_h);
+            content = content.relative().child(
+                div()
+                    .id("home-scrollbar-track")
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .right(px(3.0))
+                    .w(px(6.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0xffffff0f))
+                    .child(
+                        div()
+                            .id("home-scrollbar-thumb")
+                            .absolute()
+                            .top(px(thumb_y))
+                            .left(px(0.0))
+                            .w(px(6.0))
+                            .h(px(thumb_h))
+                            .rounded(px(999.0))
+                            .bg(rgba(0xffffff44)),
+                    ),
+            );
+        }
+
+        let mut overlay = div()
+            .id("home-view-overlay")
+            .occlude()
+            .absolute()
+            .top(px(36.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .bottom(px(0.0))
+            .bg(panel_bg)
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if v.home.context_menu.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .children(self.last_error.clone().map(|err| {
+                        let err_copy = err.clone();
+                        let retry_src = self
+                            .tabs
+                            .get(self.active_tab)
+                            .and_then(|t| t.source.clone());
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .bg(rgba(0xdc262628))
+                            .border_b_1()
+                            .border_color(rgba(0xef444466))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(text_primary)
+                                    .child(format!("Error: {err}")),
+                            )
+                            .children(retry_src.map(|src| {
+                                div()
+                                    .id("home-err-retry")
+                                    .flex_shrink_0()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0xffffff20))
+                                    .text_xs()
+                                    .text_color(text_primary)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.last_error = None;
+                                        v.open_in_tab(src.clone(), false);
+                                        v.app_view = AppView::Player;
+                                        cx.notify();
+                                    }))
+                                    .child("Retry")
+                            }))
+                            .child(
+                                div()
+                                    .id("home-err-copy")
+                                    .flex_shrink_0()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0xffffff18))
+                                    .text_xs()
+                                    .text_color(text_primary)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            err_copy.clone(),
+                                        ));
+                                    }))
+                                    .child("Copy"),
+                            )
+                            .child(
+                                div()
+                                    .id("home-err-dismiss")
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_xs()
+                                    .text_color(text_primary)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgba(0xffffff18)))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.last_error = None;
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            )
+                    }))
+                    .child(toolbar)
+                    .child(content)
+                    .children(
+                        self.tabs
+                            .get(self.active_tab)
+                            .filter(|t| t.source.is_some())
+                            .map(|t| {
+                                let playing = self.state == PlaybackState::Playing;
+                                let title = t.title.clone();
+                                let pos_us = self.position_us;
+                                let dur_us = self.duration_us.unwrap_or(0);
+                                let frac = if dur_us > 0 {
+                                    (pos_us as f32 / dur_us as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let time_str = if dur_us > 0 {
+                                    format!(
+                                        "{} / {}",
+                                        format_timecode(pos_us),
+                                        format_timecode(dur_us)
+                                    )
+                                } else {
+                                    format_timecode(pos_us)
+                                };
+                                div()
+                                    .w_full()
+                                    .h(px(48.0))
+                                    .flex_shrink_0()
+                                    .bg(sidebar_bg)
+                                    .border_t_1()
+                                    .border_color(border_subtle)
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div().w_full().h(px(2.0)).bg(rgba(0xffffff14)).child(
+                                            div().h_full().w(gpui::relative(frac)).bg(amber),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .w_full()
+                                            .px(px(14.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(12.0))
+                                            .child(
+                                                div()
+                                                    .id("home-np-toggle")
+                                                    .w(px(30.0))
+                                                    .h(px(30.0))
+                                                    .flex_shrink_0()
+                                                    .rounded_full()
+                                                    .bg(amber)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x161412))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                                        let cmd = if playing {
+                                                            PlaybackCommand::Pause
+                                                        } else {
+                                                            PlaybackCommand::Play
+                                                        };
+                                                        let _ = v.handle.send(cmd);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if playing {
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(3.0))
+                                                            .child(
+                                                                div()
+                                                                    .w(px(3.0))
+                                                                    .h(px(11.0))
+                                                                    .rounded(px(1.0))
+                                                                    .bg(rgb(0x161412)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .w(px(3.0))
+                                                                    .h(px(11.0))
+                                                                    .rounded(px(1.0))
+                                                                    .bg(rgb(0x161412)),
+                                                            )
+                                                            .into_any_element()
+                                                    } else {
+                                                        div()
+                                                            .pl(px(1.5))
+                                                            .text_sm()
+                                                            .text_color(rgb(0x161412))
+                                                            .child("▶")
+                                                            .into_any_element()
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(text_primary)
+                                                            .child(title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(text_muted)
+                                                            .child(time_str),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("home-np-return")
+                                                    .flex_shrink_0()
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(card_bg)
+                                                    .border_1()
+                                                    .border_color(border_subtle)
+                                                    .text_xs()
+                                                    .text_color(text_primary)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.border_color(amber))
+                                                    .on_click(cx.listener(|v, _, _, cx| {
+                                                        v.app_view = AppView::Player;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("↗ Player"),
+                                            ),
+                                    )
+                            }),
+                    ),
+            );
+
+        if let Some((mx, my, ei)) = self.home.context_menu
+            && let Some(entry) = self.home.entries.get(ei).cloned()
+        {
+            let p1 = entry.path.clone();
+            let p2 = entry.path.clone();
+            let p3 = entry.path.clone();
+            let p4 = entry.path.clone();
+            let p5 = entry.path.clone();
+            let p6 = entry.path.clone();
+            let is_dir = entry.is_dir;
+
+            let anim_t = self
+                .home
+                .context_menu_opened_at
+                .map(|at| (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0))
+                .unwrap_or(1.0);
+            if anim_t < 1.0 {
+                cx.notify();
+            }
+            let ease = 1.0 - (1.0 - anim_t) * (1.0 - anim_t);
+            let menu_left = mx.max(4.0);
+            let menu_top = (my - 36.0).max(4.0) - (1.0 - ease) * 6.0;
+
+            let mut menu = div()
+                .id("home-ctx-menu")
+                .occlude()
+                .absolute()
+                .left(px(menu_left))
+                .top(px(menu_top))
+                .w(px(210.0))
+                .p(px(6.0))
+                .rounded(px(6.0))
+                .bg(rgb(0x23201e))
+                .border_1()
+                .border_color(rgba(0xffffff28))
+                .opacity(ease)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            let item = |id: &'static str, label: &'static str| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .text_xs()
+                    .text_color(rgb(0xf5f2ef))
+                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                    .cursor_pointer()
+                    .child(label)
+            };
+
+            menu = menu
+                .child(
+                    item("home-ctx-open", if is_dir { "Open Folder" } else { "Play" }).on_click(
+                        cx.listener(move |v, _, _, cx| {
+                            v.home.context_menu = None;
+                            if is_dir {
+                                v.home.navigate(p1.clone());
+                            } else {
+                                v.open_in_tab(MediaSource::LocalFile(p1.clone()), false);
+                                v.app_view = AppView::Player;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    item("home-ctx-play-next", "Play Next").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.home.context_menu = None;
+                            if !is_dir {
+                                let insert_at = (v.playlist_index + 1).min(v.playlist.len());
+                                v.playlist
+                                    .insert(insert_at, MediaSource::LocalFile(p2.clone()));
+                                v.show_osd("Added to play next");
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(item("home-ctx-queue", "Add to Queue").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.home.context_menu = None;
+                        if !is_dir {
+                            v.playlist.push(MediaSource::LocalFile(p3.clone()));
+                            v.show_osd("Added to queue");
+                        }
+                        cx.notify();
+                    },
+                )))
+                .child(item("home-ctx-copy", "Copy Path").on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.home.context_menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            p4.to_string_lossy().into_owned(),
+                        ));
+                        v.show_osd("Path copied");
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    item("home-ctx-reveal", "Reveal in Files").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.home.context_menu = None;
+                            let target = if is_dir {
+                                p5.as_path()
+                            } else {
+                                p5.parent().unwrap_or(p5.as_path())
+                            };
+                            let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .children(if is_dir {
+                    Some(
+                        item("home-ctx-play-folder", "Play Folder").on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                v.home.context_menu = None;
+                                let mut files: Vec<PathBuf> =
+                                    crate::home_view::scan_dir(&p6, false)
+                                        .into_iter()
+                                        .filter(|e| !e.is_dir)
+                                        .map(|e| e.path)
+                                        .collect();
+                                files.sort_by(|a, b| {
+                                    crate::qol::natural_cmp(
+                                        &a.to_string_lossy(),
+                                        &b.to_string_lossy(),
+                                    )
+                                });
+                                if let Some(first) = files.first().cloned() {
+                                    v.playlist =
+                                        files.into_iter().map(MediaSource::LocalFile).collect();
+                                    v.playlist_index = 0;
+                                    v.open_in_tab(MediaSource::LocalFile(first), false);
+                                    v.app_view = AppView::Player;
+                                } else {
+                                    v.show_osd("No media files in folder");
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                } else {
+                    None
+                });
+
+            let p7 = entry.path.clone();
+            let is_pinned = self.home.pinned_dirs.iter().any(|p| p == &p7);
+            menu = menu.children(if is_dir {
+                Some(
+                    item(
+                        "home-ctx-pin",
+                        if is_pinned {
+                            "Unpin from Places"
+                        } else {
+                            "Pin to Places"
+                        },
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.home.context_menu = None;
+                        v.home.toggle_pin(p7.clone());
+                        cx.notify();
+                    })),
+                )
+            } else {
+                None
+            });
+
+            overlay = overlay.child(menu);
+        }
+
+        overlay
     }
 }
 
@@ -9368,9 +11990,17 @@ pub fn launch(opts: LaunchOptions) -> Result<()> {
     let registry = ThemeRegistry::with_builtins()?;
     let app = gpui_platform::application();
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+        let saved = load_window_state();
+        let w = saved.width.clamp(480.0, 7680.0);
+        let h = saved.height.clamp(300.0, 4320.0);
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        let window_bounds = if saved.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_background: WindowBackgroundAppearance::Transparent,
             window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(TitlebarOptions {
@@ -9379,6 +12009,7 @@ pub fn launch(opts: LaunchOptions) -> Result<()> {
                 traffic_light_position: None,
             }),
             app_id: Some("dev.veela.Player".into()),
+            is_resizable: true,
             window_min_size: Some(size(px(480.0), px(300.0))),
             ..Default::default()
         };
@@ -9395,9 +12026,80 @@ pub fn launch(opts: LaunchOptions) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedWindowState {
+    width: f32,
+    height: f32,
+    maximized: bool,
+}
+
+impl Default for PersistedWindowState {
+    fn default() -> Self {
+        Self {
+            width: 1280.0,
+            height: 720.0,
+            maximized: false,
+        }
+    }
+}
+
+fn window_state_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join(".config").join("veela").join("window_state.json"))
+}
+
+fn load_window_state() -> PersistedWindowState {
+    let Some(path) = window_state_path() else {
+        return PersistedWindowState::default();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return PersistedWindowState::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_window_state(state: &PersistedWindowState) {
+    let Some(path) = window_state_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn compute_next_playlist_index(
+    len: usize,
+    current: usize,
+    delta: isize,
+    auto_end: bool,
+    repeat_mode: RepeatMode,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if delta >= 0 {
+        let next = current + 1;
+        if next < len {
+            Some(next)
+        } else if repeat_mode == RepeatMode::All || !auto_end {
+            Some(0)
+        } else {
+            None
+        }
+    } else if current > 0 {
+        Some(current - 1)
+    } else {
+        Some(len - 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PaceDecision, PresentPacer};
+    use super::{PaceDecision, PresentPacer, compute_next_playlist_index};
+    use crate::vlc_menus::RepeatMode;
     use std::collections::VecDeque;
     use std::time::{Duration, Instant};
     use vl_core::{MasterClock, SeekEpoch};
@@ -9539,5 +12241,37 @@ mod tests {
             PaceDecision::Present
         );
         assert!(pacer.wall_fallback.is_none());
+    }
+
+    #[test]
+    fn playlist_index_advances_wraps_and_respects_repeat() {
+        assert_eq!(
+            compute_next_playlist_index(0, 0, 1, false, RepeatMode::Off),
+            None
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 0, 1, false, RepeatMode::Off),
+            Some(1)
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 2, 1, false, RepeatMode::Off),
+            Some(0)
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 2, 1, true, RepeatMode::Off),
+            None
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 2, 1, true, RepeatMode::All),
+            Some(0)
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 0, -1, false, RepeatMode::Off),
+            Some(2)
+        );
+        assert_eq!(
+            compute_next_playlist_index(3, 2, -1, false, RepeatMode::Off),
+            Some(1)
+        );
     }
 }

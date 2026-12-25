@@ -88,6 +88,25 @@ impl ThumbnailExtractor {
         })
     }
 
+    /// Returns the container duration in microseconds, if known.
+    pub fn duration_us(&self) -> Option<i64> {
+        let d = self.ictx.duration();
+        if d > 0 { Some(d) } else { None }
+    }
+
+    /// Returns `(width, height, is_hdr)` for the primary video stream.
+    pub fn video_info(&self) -> (u32, u32, bool) {
+        let w = self.decoder.width();
+        let h = self.decoder.height();
+        let trc = self.decoder.color_transfer_characteristic();
+        let is_hdr = matches!(
+            trc,
+            ffmpeg_next::color::TransferCharacteristic::SMPTE2084
+                | ffmpeg_next::color::TransferCharacteristic::ARIB_STD_B67
+        );
+        (w, h, is_hdr)
+    }
+
     /// Returns a cached or freshly decoded keyframe thumbnail for `target_us` (1-second buckets).
     pub fn get_thumbnail(&mut self, target_us: i64) -> Option<ThumbnailFrame> {
         let bucket = (target_us.max(0) / 1_000_000).max(0);

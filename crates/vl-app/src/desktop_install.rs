@@ -47,7 +47,8 @@ fn quote_exec_path(path: &str) -> String {
 
 /// Builds the `.desktop` entry pointing `Exec=` to `exe_path`.
 pub fn render_desktop_entry(exe_path: &str) -> String {
-    let mut mimes = Vec::with_capacity(VIDEO_MIMES.len() + AUDIO_MIMES.len());
+    let mut mimes = Vec::with_capacity(1 + VIDEO_MIMES.len() + AUDIO_MIMES.len());
+    mimes.push("inode/directory");
     mimes.extend_from_slice(VIDEO_MIMES);
     mimes.extend_from_slice(AUDIO_MIMES);
     let mime_line = mimes.join(";");

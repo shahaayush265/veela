@@ -45,6 +45,7 @@ pub enum ModalKind {
     NetworkStream,
     JumpToTime,
     MediaInfo,
+    OnlineSubtitles,
     Effects,
     ConvertSave,
     Preferences,

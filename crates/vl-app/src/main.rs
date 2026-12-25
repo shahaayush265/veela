@@ -5,11 +5,17 @@ mod desktop_install;
 #[cfg(feature = "gpui-window")]
 mod dialogs;
 #[cfg(feature = "gpui-window")]
+mod home_view;
+#[cfg(feature = "gpui-window")]
 mod ipc;
+#[cfg(feature = "gpui-window")]
+mod online;
 #[cfg(feature = "gpui-window")]
 mod player_window;
 #[cfg(feature = "gpui-window")]
 mod qol;
+#[cfg(feature = "gpui-window")]
+mod text_input;
 #[cfg(feature = "gpui-window")]
 mod vlc_menus;
 #[cfg(feature = "gpui-window")]

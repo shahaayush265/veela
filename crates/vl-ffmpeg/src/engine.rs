@@ -435,14 +435,8 @@ impl FfmpegEngine {
         let shared_io = Arc::clone(&shared);
         let ictx = open_input_ctx(source, move || shared_io.cancel.load(Ordering::Acquire))?;
         let probe = build_probe_result(source, &ictx);
-        let video_idx = preferred_video
-            .map(|t| t.0 as usize)
-            .filter(|&i| ictx.stream(i).is_some())
-            .or_else(|| ictx.streams().best(MediaType::Video).map(|s| s.index()));
-        let audio_idx = preferred_audio
-            .map(|t| t.0 as usize)
-            .filter(|&i| ictx.stream(i).is_some())
-            .or_else(|| ictx.streams().best(MediaType::Audio).map(|s| s.index()));
+        let (video_idx, audio_idx) =
+            select_primary_tracks(&ictx, &probe, preferred_video, preferred_audio);
 
         let selected_video_info = video_idx
             .and_then(|idx| probe.video_tracks.iter().find(|t| t.id.0 as usize == idx))
@@ -987,6 +981,115 @@ impl MediaEngine for FfmpegEngine {
     fn owns_clock(&self) -> bool {
         true
     }
+}
+
+fn program_stream_indexes(ictx: &format::context::Input) -> Vec<Vec<usize>> {
+    #[allow(unsafe_code)]
+    unsafe {
+        let ctx = ictx.as_ptr();
+        if ctx.is_null() || (*ctx).programs.is_null() || (*ctx).nb_programs == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity((*ctx).nb_programs as usize);
+        for pi in 0..(*ctx).nb_programs as usize {
+            let prog = *(*ctx).programs.add(pi);
+            if prog.is_null() || (*prog).stream_index.is_null() || (*prog).nb_stream_indexes == 0 {
+                continue;
+            }
+            let streams = std::slice::from_raw_parts(
+                (*prog).stream_index,
+                (*prog).nb_stream_indexes as usize,
+            );
+            out.push(streams.iter().map(|&i| i as usize).collect());
+        }
+        out
+    }
+}
+
+/// Selects a coherent video/audio pair, keeping HLS/DASH variants and multi-program
+/// TS streams on the same program instead of mixing streams from different variants.
+fn select_primary_tracks(
+    ictx: &format::context::Input,
+    probe: &MediaProbeResult,
+    preferred_video: Option<TrackId>,
+    preferred_audio: Option<TrackId>,
+) -> (Option<usize>, Option<usize>) {
+    let is_video = |idx: usize| {
+        ictx.stream(idx)
+            .is_some_and(|s| s.parameters().medium() == MediaType::Video)
+    };
+    let is_audio = |idx: usize| {
+        ictx.stream(idx)
+            .is_some_and(|s| s.parameters().medium() == MediaType::Audio)
+    };
+    let video_score = |idx: usize| -> (u64, u32) {
+        probe
+            .video_tracks
+            .iter()
+            .find(|t| t.id.0 as usize == idx)
+            .map(|t| {
+                let pixels = u64::from(t.width) * u64::from(t.height);
+                let fps = t.fps_num.checked_div(t.fps_den).unwrap_or(0);
+                (pixels, fps)
+            })
+            .unwrap_or((0, 0))
+    };
+    let best_in = |members: &[usize], pred: &dyn Fn(usize) -> bool| -> Option<usize> {
+        members.iter().copied().find(|&i| pred(i))
+    };
+
+    let pref_video = preferred_video
+        .map(|t| t.0 as usize)
+        .filter(|&i| is_video(i));
+    let pref_audio = preferred_audio
+        .map(|t| t.0 as usize)
+        .filter(|&i| is_audio(i));
+
+    let programs = program_stream_indexes(ictx);
+    if programs.is_empty() {
+        let video = pref_video.or_else(|| ictx.streams().best(MediaType::Video).map(|s| s.index()));
+        let audio = pref_audio.or_else(|| ictx.streams().best(MediaType::Audio).map(|s| s.index()));
+        return (video, audio);
+    }
+
+    if let Some(pv) = pref_video {
+        let partner_audio = programs
+            .iter()
+            .find(|m| m.contains(&pv))
+            .and_then(|m| best_in(m, &is_audio))
+            .or_else(|| ictx.streams().best(MediaType::Audio).map(|s| s.index()));
+        return (Some(pv), pref_audio.or(partner_audio));
+    }
+    if let Some(pa) = pref_audio {
+        let partner_video = programs
+            .iter()
+            .find(|m| m.contains(&pa))
+            .and_then(|m| best_in(m, &is_video))
+            .or_else(|| ictx.streams().best(MediaType::Video).map(|s| s.index()));
+        return (partner_video, Some(pa));
+    }
+
+    let mut chosen: Option<(u64, usize, Option<usize>)> = None;
+    for members in &programs {
+        let Some(vi) = best_in(members, &is_video) else {
+            continue;
+        };
+        let ai = best_in(members, &is_audio);
+        let (pixels, fps) = video_score(vi);
+        let mut score = pixels.saturating_mul(1000).saturating_add(u64::from(fps));
+        if ai.is_some() {
+            score = score.saturating_add(1);
+        }
+        if chosen.as_ref().is_none_or(|(best, _, _)| score > *best) {
+            chosen = Some((score, vi, ai));
+        }
+    }
+    if let Some((_, vi, ai)) = chosen {
+        return (Some(vi), ai);
+    }
+    let fallback_video = ictx.streams().best(MediaType::Video).map(|s| s.index());
+    let fallback_audio = ictx.streams().best(MediaType::Audio).map(|s| s.index());
+    (fallback_video, fallback_audio)
 }
 
 fn open_input_ctx<F>(source: &MediaSource, interrupt: F) -> RvResult<format::context::Input>
