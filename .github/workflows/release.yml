@@ -133,15 +133,34 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (-not $env:LIBCLANG_PATH -or -not (Test-Path $env:LIBCLANG_PATH)) {
-            throw "LIBCLANG_PATH is missing or invalid: '$env:LIBCLANG_PATH'"
+          $candidates = @()
+          if ($env:LIBCLANG_PATH) { $candidates += $env:LIBCLANG_PATH }
+          if ($env:LLVM_PATH) {
+            $candidates += (Join-Path $env:LLVM_PATH "bin")
+            $candidates += (Join-Path $env:LLVM_PATH "lib")
           }
-          $libclang = Join-Path $env:LIBCLANG_PATH "libclang.dll"
-          if (-not (Test-Path $libclang)) {
-            throw "libclang.dll not found at $libclang"
+          $candidates += "C:\Program Files\LLVM\bin"
+          $candidates += "C:\Program Files\LLVM\lib"
+
+          $libclangDir = $candidates | Where-Object { $_ -and (Test-Path (Join-Path $_ "libclang.dll")) } | Select-Object -First 1
+          if (-not $libclangDir) {
+            throw "libclang.dll not found in candidates: $($candidates -join '; ')"
+          }
+
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (($env:PATH -split ';') -notcontains $libclangDir) {
+            $libclangDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "$libclangDir;$env:PATH"
+          }
+          if (-not (Get-Command llvm-objdump -ErrorAction SilentlyContinue)) {
+            $llvmBin = if ($env:LLVM_PATH) { Join-Path $env:LLVM_PATH "bin" } else { "C:\Program Files\LLVM\bin" }
+            if (Test-Path (Join-Path $llvmBin "llvm-objdump.exe")) {
+              $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "$llvmBin;$env:PATH"
+            }
           }
           Get-Command llvm-objdump | Out-Null
-          Write-Host "LIBCLANG_PATH=$($env:LIBCLANG_PATH)"
+          Write-Host "LIBCLANG_PATH=$libclangDir"
 
       - name: Install prebuilt FFmpeg shared (FFMPEG_DIR)
         shell: pwsh
