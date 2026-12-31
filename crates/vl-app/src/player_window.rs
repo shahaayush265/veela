@@ -32,18 +32,19 @@ use vl_core::{
 use vl_engine::{CoordinatorConfig, PlaybackCoordinator, PlaybackHandle};
 use vl_ffmpeg::{
     FfmpegConfig, FfmpegEngine, LiveSubEvent, RawVideoFrame, ThumbnailExtractor, ThumbnailFrame,
-    extract_waveform_peaks,
+    VideoFrameConverter, extract_waveform_peaks,
 };
 use vl_library::{Bookmark, LibraryEntry, MediaLibrary, PlaybackMemory, SmartPlaylist};
 use vl_media_tools::{StreamRecorder, TranscodeProfile, export_clip, export_gif, transcode};
 use vl_network::{BeamHost, BeamMessage, IptvChannel, beam, parse_m3u};
 use vl_platform_linux::inhibit::{self, SleepInhibitor};
 use vl_platform_linux::{ipc, mpris};
+use vl_platform_win::WinSleepInhibitor;
 use vl_probe::{ProbeRequest, ProbeResponse, ProbeSupervisor};
 use vl_remote::{WebRemoteConfig, WebRemoteState, start_rpc_server, start_web_remote};
 use vl_render::{
-    AspectMode, BlurRect, ColorAdjustments, CropMode, PlaceboWaylandPresenter, SubOverlayPart,
-    VideoGeometry, ViewportSize,
+    AspectMode, BlurRect, ColorAdjustments, CropMode, EmbeddedFramePresenter,
+    PlaceboWaylandPresenter, SubOverlayPart, VideoGeometry, ViewportSize,
 };
 use vl_subtitle::{AssSubtitleEngine, SubtitleSlot, discover_sidecar_subtitles, is_subtitle_file};
 use vl_theme::{Rgba as ThemeRgba, Theme, ThemeAppearance, ThemeRegistry};
@@ -575,6 +576,25 @@ impl PresentPacer {
     }
 }
 
+enum MailboxUpdate {
+    Frame(Arc<RenderImage>),
+    Clear,
+}
+
+type FrameMailbox = Arc<Mutex<Option<MailboxUpdate>>>;
+
+enum PresenterBackend {
+    Wayland(PlaceboWaylandPresenter),
+    Embedded {
+        presenter: EmbeddedFramePresenter,
+        converter: VideoFrameConverter,
+        mailbox: FrameMailbox,
+        last_frame: Option<RawVideoFrame>,
+        last_sub_dims: (u32, u32),
+        bgra_buf: Vec<u8>,
+    },
+}
+
 struct PresenterThread {
     cmd_tx: Sender<RenderCmd>,
     handle: Option<JoinHandle<()>>,
@@ -583,57 +603,146 @@ struct PresenterThread {
 impl PresenterThread {
     #[allow(clippy::too_many_arguments)]
     fn render_with_subs(
-        presenter: &mut PlaceboWaylandPresenter,
+        backend: &mut PresenterBackend,
         ass: &mut Option<AssSubtitleEngine>,
-        frame_ptr: *const std::ffi::c_void,
+        frame: Option<&RawVideoFrame>,
         pts_us: i64,
         sub_visible: bool,
         hdr_active: bool,
         sub_dirty: &mut bool,
     ) {
         let sub_dim = if hdr_active { 0.82 } else { 1.0 };
-        if sub_visible
-            && let Some(engine) = ass.as_mut()
-            && engine.has_any_track()
-        {
-            let force = *sub_dirty;
-            let (changed, bitmaps) = engine.render_cached_at_us(pts_us, force);
-            *sub_dirty = false;
-            if !changed {
+        match backend {
+            PresenterBackend::Wayland(presenter) => {
+                let frame_ptr = frame.map_or(std::ptr::null(), RawVideoFrame::as_raw_ptr);
+                if sub_visible
+                    && let Some(engine) = ass.as_mut()
+                    && engine.has_any_track()
+                {
+                    let force = *sub_dirty;
+                    let (changed, bitmaps) = engine.render_cached_at_us(pts_us, force);
+                    *sub_dirty = false;
+                    if !changed {
+                        #[allow(unsafe_code)]
+                        if let Err(err) = unsafe {
+                            presenter.render_avframe_with_subs_cached(frame_ptr, &[], sub_dim, true)
+                        } {
+                            tracing::debug!(error = %err, "libplacebo cached-subtitle render skipped");
+                        }
+                        return;
+                    }
+                    let parts: Vec<SubOverlayPart> = bitmaps
+                        .iter()
+                        .map(|b| SubOverlayPart {
+                            dst_x: b.dst_x,
+                            dst_y: b.dst_y,
+                            w: b.width as i32,
+                            h: b.height as i32,
+                            color: b.color,
+                            alpha: b.alpha.as_ptr(),
+                        })
+                        .collect();
+                    #[allow(unsafe_code)]
+                    if let Err(err) = unsafe {
+                        presenter.render_avframe_with_subs_cached(frame_ptr, &parts, sub_dim, false)
+                    } {
+                        tracing::debug!(error = %err, "libplacebo frame+subtitle render skipped");
+                    }
+                    return;
+                }
+                let reuse_empty = !*sub_dirty;
+                *sub_dirty = false;
                 #[allow(unsafe_code)]
                 if let Err(err) = unsafe {
-                    presenter.render_avframe_with_subs_cached(frame_ptr, &[], sub_dim, true)
+                    presenter.render_avframe_with_subs_cached(frame_ptr, &[], 1.0, reuse_empty)
                 } {
-                    tracing::debug!(error = %err, "libplacebo cached-subtitle render skipped");
+                    tracing::debug!(error = %err, "libplacebo frame render skipped");
                 }
-                return;
             }
-            let parts: Vec<SubOverlayPart> = bitmaps
-                .iter()
-                .map(|b| SubOverlayPart {
-                    dst_x: b.dst_x,
-                    dst_y: b.dst_y,
-                    w: b.width as i32,
-                    h: b.height as i32,
-                    color: b.color,
-                    alpha: b.alpha.as_ptr(),
-                })
-                .collect();
-            #[allow(unsafe_code)]
-            if let Err(err) = unsafe {
-                presenter.render_avframe_with_subs_cached(frame_ptr, &parts, sub_dim, false)
-            } {
-                tracing::debug!(error = %err, "libplacebo frame+subtitle render skipped");
+            PresenterBackend::Embedded {
+                presenter,
+                converter,
+                mailbox,
+                last_frame,
+                last_sub_dims,
+                bgra_buf,
+            } => {
+                if let Some(f) = frame
+                    && let Ok(cloned) = f.try_clone()
+                {
+                    *last_frame = Some(cloned);
+                }
+                let Some(src_frame) = last_frame.as_ref() else {
+                    return;
+                };
+                let vp = presenter.viewport();
+                let (max_w, max_h) = if presenter.geometry().rotation % 2 == 1 {
+                    (vp.phys_height.clamp(1, 3840), vp.phys_width.clamp(1, 2160))
+                } else {
+                    (vp.phys_width.clamp(1, 3840), vp.phys_height.clamp(1, 2160))
+                };
+                let Some((conv_w, conv_h)) =
+                    converter.convert_to_bgra(src_frame, max_w, max_h, bgra_buf)
+                else {
+                    return;
+                };
+                let (out_w, out_h) = presenter.output_dimensions(conv_w, conv_h);
+                if *last_sub_dims != (out_w, out_h) {
+                    *last_sub_dims = (out_w, out_h);
+                    if let Some(engine) = ass.as_mut() {
+                        engine.set_frame_size(out_w, out_h);
+                    }
+                    *sub_dirty = true;
+                }
+
+                let mut width = conv_w;
+                let mut height = conv_h;
+                if sub_visible
+                    && let Some(engine) = ass.as_mut()
+                    && engine.has_any_track()
+                {
+                    let force = *sub_dirty;
+                    let (_changed, bitmaps) = engine.render_cached_at_us(pts_us, force);
+                    *sub_dirty = false;
+                    let parts: Vec<SubOverlayPart> = bitmaps
+                        .iter()
+                        .map(|b| SubOverlayPart {
+                            dst_x: b.dst_x,
+                            dst_y: b.dst_y,
+                            w: b.width as i32,
+                            h: b.height as i32,
+                            color: b.color,
+                            alpha: b.alpha.as_ptr(),
+                        })
+                        .collect();
+                    if let Err(err) = presenter.process_and_composite(
+                        bgra_buf,
+                        &mut width,
+                        &mut height,
+                        &parts,
+                        sub_dim,
+                    ) {
+                        tracing::debug!(error = %err, "embedded frame+subtitle composite skipped");
+                        return;
+                    }
+                } else {
+                    *sub_dirty = false;
+                    if let Err(err) =
+                        presenter.process_and_composite(bgra_buf, &mut width, &mut height, &[], 1.0)
+                    {
+                        tracing::debug!(error = %err, "embedded frame process skipped");
+                        return;
+                    }
+                }
+
+                let raw_bytes = std::mem::take(bgra_buf);
+                if let Some(rgba_buf) = RgbaImage::from_raw(width, height, raw_bytes) {
+                    let ri = Arc::new(RenderImage::new(vec![ImgFrame::new(rgba_buf)]));
+                    if let Ok(mut slot) = mailbox.lock() {
+                        *slot = Some(MailboxUpdate::Frame(ri));
+                    }
+                }
             }
-            return;
-        }
-        let reuse_empty = !*sub_dirty;
-        *sub_dirty = false;
-        #[allow(unsafe_code)]
-        if let Err(err) =
-            unsafe { presenter.render_avframe_with_subs_cached(frame_ptr, &[], 1.0, reuse_empty) }
-        {
-            tracing::debug!(error = %err, "libplacebo frame render skipped");
         }
     }
 
@@ -641,7 +750,7 @@ impl PresenterThread {
     fn drain_cmds(
         first: Option<RenderCmd>,
         cmd_rx: &Receiver<RenderCmd>,
-        presenter: &mut PlaceboWaylandPresenter,
+        backend: &mut PresenterBackend,
         ass: &mut Option<AssSubtitleEngine>,
         last_viewport: &mut ViewportSize,
         sub_visible: &mut bool,
@@ -655,17 +764,23 @@ impl PresenterThread {
         let mut pending_clear = false;
         let mut redraw_subs = false;
 
+        let ensure_ass_dims = |backend: &PresenterBackend, vp: ViewportSize| -> (u32, u32) {
+            if let PresenterBackend::Embedded { last_sub_dims, .. } = backend
+                && *last_sub_dims != (0, 0)
+            {
+                return *last_sub_dims;
+            }
+            (vp.phys_width, vp.phys_height)
+        };
+
         let mut next = first.or_else(|| cmd_rx.try_recv().ok());
         while let Some(cmd) = next {
             match cmd {
                 RenderCmd::Resize(vp) => pending_resize = Some(vp),
                 RenderCmd::LoadSub { path, slot } => {
                     if ass.is_none() {
-                        *ass = AssSubtitleEngine::new(
-                            last_viewport.phys_width,
-                            last_viewport.phys_height,
-                        )
-                        .ok();
+                        let (aw, ah) = ensure_ass_dims(backend, *last_viewport);
+                        *ass = AssSubtitleEngine::new(aw, ah).ok();
                     }
                     if let Some(engine) = ass.as_mut() {
                         engine.set_font_scale(*sub_scale);
@@ -686,11 +801,8 @@ impl PresenterThread {
                     slot,
                 } => {
                     if ass.is_none() {
-                        *ass = AssSubtitleEngine::new(
-                            last_viewport.phys_width,
-                            last_viewport.phys_height,
-                        )
-                        .ok();
+                        let (aw, ah) = ensure_ass_dims(backend, *last_viewport);
+                        *ass = AssSubtitleEngine::new(aw, ah).ok();
                     }
                     if let Some(engine) = ass.as_mut() {
                         engine.set_font_scale(*sub_scale);
@@ -715,6 +827,7 @@ impl PresenterThread {
                         if timecode_ms <= cur_ms + 500 && cur_ms <= timecode_ms + duration_ms + 500
                         {
                             *sub_dirty = true;
+                            redraw_subs = true;
                         }
                     }
                 }
@@ -752,31 +865,52 @@ impl PresenterThread {
                     if *hdr_active != h {
                         *hdr_active = h;
                         *sub_dirty = true;
+                        redraw_subs = true;
                     }
                 }
                 RenderCmd::SetColorAdj(adj) => {
-                    presenter.set_color_adjustments(adj);
+                    match backend {
+                        PresenterBackend::Wayland(p) => p.set_color_adjustments(adj),
+                        PresenterBackend::Embedded { presenter, .. } => {
+                            presenter.set_color_adjustments(adj);
+                        }
+                    }
                     redraw_subs = true;
                 }
                 RenderCmd::SetGeometry(geom) => {
-                    presenter.set_geometry(geom);
+                    match backend {
+                        PresenterBackend::Wayland(p) => p.set_geometry(geom),
+                        PresenterBackend::Embedded { presenter, .. } => {
+                            presenter.set_geometry(geom);
+                        }
+                    }
                     redraw_subs = true;
                 }
                 RenderCmd::SetBlur { enabled, rects } => {
-                    presenter.set_blur(enabled, &rects);
+                    match backend {
+                        PresenterBackend::Wayland(p) => p.set_blur(enabled, &rects),
+                        PresenterBackend::Embedded { presenter, .. } => {
+                            presenter.set_blur(enabled, &rects);
+                        }
+                    }
                     redraw_subs = true;
                 }
-                RenderCmd::LoadShader(path) => match std::fs::read_to_string(&path) {
-                    Ok(src) => match presenter.load_user_shader(&src) {
-                        Ok(()) => {
-                            tracing::info!(path = %path.display(), "custom GLSL shader loaded");
-                            redraw_subs = true;
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "shader compile failed");
-                        }
+                RenderCmd::LoadShader(path) => match backend {
+                    PresenterBackend::Wayland(p) => match std::fs::read_to_string(&path) {
+                        Ok(src) => match p.load_user_shader(&src) {
+                            Ok(()) => {
+                                tracing::info!(path = %path.display(), "custom GLSL shader loaded");
+                                redraw_subs = true;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "shader compile failed");
+                            }
+                        },
+                        Err(err) => tracing::warn!(error = %err, "failed to read shader file"),
                     },
-                    Err(err) => tracing::warn!(error = %err, "failed to read shader file"),
+                    PresenterBackend::Embedded { .. } => {
+                        tracing::debug!("custom GLSL shaders require libplacebo Wayland presenter");
+                    }
                 },
                 RenderCmd::Wake => {}
                 RenderCmd::Clear => pending_clear = true,
@@ -788,34 +922,58 @@ impl PresenterThread {
         if let Some(vp) = pending_resize
             && vp != *last_viewport
         {
-            match presenter.resize_viewport(vp) {
-                Ok(()) => {
-                    if let Some(engine) = ass.as_mut() {
-                        engine.set_frame_size(vp.phys_width, vp.phys_height);
+            match backend {
+                PresenterBackend::Wayland(p) => match p.resize_viewport(vp) {
+                    Ok(()) => {
+                        if let Some(engine) = ass.as_mut() {
+                            engine.set_frame_size(vp.phys_width, vp.phys_height);
+                        }
+                        tracing::info!(
+                            phys_w = vp.phys_width,
+                            phys_h = vp.phys_height,
+                            logical_w = vp.logical_width,
+                            logical_h = vp.logical_height,
+                            scale = vp.scale_factor,
+                            "video subsurface resized"
+                        );
+                        *last_viewport = vp;
+                        *sub_dirty = true;
+                        redraw_subs = true;
                     }
-                    tracing::info!(
-                        phys_w = vp.phys_width,
-                        phys_h = vp.phys_height,
-                        logical_w = vp.logical_width,
-                        logical_h = vp.logical_height,
-                        scale = vp.scale_factor,
-                        "video subsurface resized"
-                    );
+                    Err(err) => tracing::warn!(error = %err, "video subsurface resize failed"),
+                },
+                PresenterBackend::Embedded { presenter, .. } => {
+                    presenter.resize_viewport(vp);
                     *last_viewport = vp;
                     *sub_dirty = true;
                     redraw_subs = true;
                 }
-                Err(err) => tracing::warn!(error = %err, "video subsurface resize failed"),
             }
         }
         if pending_clear {
             *sub_dirty = true;
-            let _ = presenter.clear();
+            match backend {
+                PresenterBackend::Wayland(p) => {
+                    let _ = p.clear();
+                }
+                PresenterBackend::Embedded {
+                    mailbox,
+                    last_frame,
+                    last_sub_dims,
+                    ..
+                } => {
+                    *last_frame = None;
+                    *last_sub_dims = (0, 0);
+                    if let Ok(mut slot) = mailbox.lock() {
+                        *slot = Some(MailboxUpdate::Clear);
+                    }
+                }
+            }
         } else if redraw_subs {
             Self::render_with_subs(
-                presenter,
+                backend,
                 ass,
-                std::ptr::null(),
+                None,
                 last_pts_us,
                 *sub_visible,
                 *hdr_active,
@@ -826,7 +984,48 @@ impl PresenterThread {
     }
 
     fn spawn(
-        mut presenter: PlaceboWaylandPresenter,
+        presenter: PlaceboWaylandPresenter,
+        video_rx: Receiver<RawVideoFrame>,
+        clock: Arc<MasterClock>,
+        initial_viewport: ViewportSize,
+        dropped_counter: Arc<AtomicU64>,
+    ) -> Self {
+        Self::spawn_with_backend(
+            PresenterBackend::Wayland(presenter),
+            video_rx,
+            clock,
+            initial_viewport,
+            dropped_counter,
+        )
+    }
+
+    fn spawn_embedded(
+        presenter: EmbeddedFramePresenter,
+        video_rx: Receiver<RawVideoFrame>,
+        clock: Arc<MasterClock>,
+        initial_viewport: ViewportSize,
+        dropped_counter: Arc<AtomicU64>,
+    ) -> (Self, FrameMailbox) {
+        let mailbox: FrameMailbox = Arc::new(Mutex::new(None));
+        let thread = Self::spawn_with_backend(
+            PresenterBackend::Embedded {
+                presenter,
+                converter: VideoFrameConverter::new(),
+                mailbox: Arc::clone(&mailbox),
+                last_frame: None,
+                last_sub_dims: (0, 0),
+                bgra_buf: Vec::new(),
+            },
+            video_rx,
+            clock,
+            initial_viewport,
+            dropped_counter,
+        );
+        (thread, mailbox)
+    }
+
+    fn spawn_with_backend(
+        mut backend: PresenterBackend,
         video_rx: Receiver<RawVideoFrame>,
         clock: Arc<MasterClock>,
         initial_viewport: ViewportSize,
@@ -846,13 +1045,15 @@ impl PresenterThread {
                 let mut pacer = PresentPacer::new();
                 let mut pending_frame: Option<RawVideoFrame> = None;
                 let mut wake_cmd: Option<RenderCmd> = None;
-                let _ = presenter.clear();
+                if let PresenterBackend::Wayland(ref mut p) = backend {
+                    let _ = p.clear();
+                }
 
                 loop {
                     if !Self::drain_cmds(
                         wake_cmd.take(),
                         &cmd_rx,
-                        &mut presenter,
+                        &mut backend,
                         &mut ass,
                         &mut last_viewport,
                         &mut sub_visible,
@@ -878,9 +1079,9 @@ impl PresenterThread {
                         ) {
                             pacer.mark_presented(frame.epoch, frame.pts_us);
                             Self::render_with_subs(
-                                &mut presenter,
+                                &mut backend,
                                 &mut ass,
-                                frame.as_raw_ptr(),
+                                Some(&frame),
                                 frame.pts_us,
                                 sub_visible,
                                 hdr_active,
@@ -941,7 +1142,7 @@ impl PresenterThread {
                                     if !Self::drain_cmds(
                                         None,
                                         &cmd_rx,
-                                        &mut presenter,
+                                        &mut backend,
                                         &mut ass,
                                         &mut last_viewport,
                                         &mut sub_visible,
@@ -971,9 +1172,9 @@ impl PresenterThread {
 
                     pacer.mark_presented(frame.epoch, frame.pts_us);
                     Self::render_with_subs(
-                        &mut presenter,
+                        &mut backend,
                         &mut ass,
-                        frame.as_raw_ptr(),
+                        Some(&frame),
                         frame.pts_us,
                         sub_visible,
                         hdr_active,
@@ -1111,6 +1312,7 @@ struct PlayerView {
     _mpris_thread: Option<JoinHandle<()>>,
     sleep_inhibitor: SleepInhibitor,
     _inhibit_thread: Option<JoinHandle<()>>,
+    win_sleep_inhibitor: WinSleepInhibitor,
     last_sleep_inhibit: bool,
     settings: AppSettings,
     config_path: Option<PathBuf>,
@@ -1171,6 +1373,10 @@ struct PlayerView {
     _ipc_thread: Option<JoinHandle<()>>,
     video_rx: Option<Receiver<RawVideoFrame>>,
     presenter: Option<PresenterThread>,
+    active_presenter_mode: Option<PresentationMode>,
+    frame_mailbox: Option<FrameMailbox>,
+    video_frame: Option<Arc<RenderImage>>,
+    retired_video_frames: Vec<Arc<RenderImage>>,
     presenter_init_attempted: bool,
     last_viewport: Option<ViewportSize>,
     initial_shader: Option<PathBuf>,
@@ -1337,8 +1543,25 @@ impl PlayerView {
             Arc::clone(&slots),
         ));
         if let Some(cfg_dir) = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .or_else(|| {
+                #[cfg(target_os = "windows")]
+                {
+                    std::env::var_os("APPDATA")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
+                }
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
         {
             let ext_root = cfg_dir.join("veela").join("extensions");
             if ext_root.is_dir() {
@@ -1585,6 +1808,7 @@ impl PlayerView {
             _mpris_thread: mpris_thread,
             sleep_inhibitor,
             _inhibit_thread: inhibit_thread,
+            win_sleep_inhibitor: WinSleepInhibitor::new(),
             last_sleep_inhibit: false,
             settings,
             config_path,
@@ -1645,6 +1869,10 @@ impl PlayerView {
             _ipc_thread: ipc_thread,
             video_rx: Some(video_rx),
             presenter: None,
+            active_presenter_mode: None,
+            frame_mailbox: None,
+            video_frame: None,
+            retired_video_frames: Vec::new(),
             presenter_init_attempted: false,
             last_viewport: None,
             initial_shader,
@@ -2046,6 +2274,7 @@ impl PlayerView {
         if want != self.last_sleep_inhibit {
             self.last_sleep_inhibit = want;
             self.sleep_inhibitor.set_inhibited(want);
+            self.win_sleep_inhibitor.set_inhibited(want);
         }
     }
 
@@ -2211,55 +2440,88 @@ impl PlayerView {
             if let (Ok(dh), Ok(wh)) = (
                 HasDisplayHandle::display_handle(window),
                 HasWindowHandle::window_handle(window),
-            ) && let (RawDisplayHandle::Wayland(wld), RawWindowHandle::Wayland(wlw)) =
-                (dh.as_raw(), wh.as_raw())
-                && let Some(video_rx) = self.video_rx.take()
-            {
-                #[allow(unsafe_code)]
-                match unsafe {
-                    PlaceboWaylandPresenter::new_wayland(
-                        wld.display.as_ptr(),
-                        wlw.surface.as_ptr(),
-                        viewport,
-                    )
-                } {
-                    Ok(presenter) => {
-                        let has_vp = presenter.has_viewporter();
-                        let gpu_vendor = presenter.gpu_vendor_id();
-                        let gpu_name = presenter.gpu_name();
-                        self.preferred_gpu_vendor
-                            .store(gpu_vendor, Ordering::Release);
-                        let clock = Arc::clone(self.handle.clock());
-                        let thread = PresenterThread::spawn(
-                            presenter,
-                            video_rx,
-                            clock,
-                            viewport,
-                            Arc::clone(&self.present_dropped),
-                        );
-                        for (path, slot) in self.pending_sub_loads.drain(..) {
-                            thread.send(RenderCmd::LoadSub { path, slot });
+            ) {
+                match (dh.as_raw(), wh.as_raw()) {
+                    (RawDisplayHandle::Wayland(wld), RawWindowHandle::Wayland(wlw)) => {
+                        if let Some(video_rx) = self.video_rx.take() {
+                            #[allow(unsafe_code)]
+                            match unsafe {
+                                PlaceboWaylandPresenter::new_wayland(
+                                    wld.display.as_ptr(),
+                                    wlw.surface.as_ptr(),
+                                    viewport,
+                                )
+                            } {
+                                Ok(presenter) => {
+                                    let has_vp = presenter.has_viewporter();
+                                    let gpu_vendor = presenter.gpu_vendor_id();
+                                    let gpu_name = presenter.gpu_name();
+                                    self.preferred_gpu_vendor
+                                        .store(gpu_vendor, Ordering::Release);
+                                    let clock = Arc::clone(self.handle.clock());
+                                    let thread = PresenterThread::spawn(
+                                        presenter,
+                                        video_rx,
+                                        clock,
+                                        viewport,
+                                        Arc::clone(&self.present_dropped),
+                                    );
+                                    for (path, slot) in self.pending_sub_loads.drain(..) {
+                                        thread.send(RenderCmd::LoadSub { path, slot });
+                                    }
+                                    if let Some(shader_path) = self.initial_shader.take() {
+                                        thread.send(RenderCmd::LoadShader(shader_path));
+                                    }
+                                    self.active_presenter_mode =
+                                        Some(PresentationMode::NativeSubsurface);
+                                    self.presenter = Some(thread);
+                                    self.last_viewport = Some(viewport);
+                                    tracing::info!(
+                                        gpu = %gpu_name,
+                                        vendor = format_args!("0x{gpu_vendor:04x}"),
+                                        phys_w = viewport.phys_width,
+                                        phys_h = viewport.phys_height,
+                                        logical_w = viewport.logical_width,
+                                        logical_h = viewport.logical_height,
+                                        scale = viewport.scale_factor,
+                                        wp_viewporter = has_vp,
+                                        "Wayland wl_subsurface + libplacebo attached"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "failed to attach libplacebo Wayland subsurface");
+                                    self.last_error = Some(err.to_string());
+                                }
+                            }
                         }
-                        if let Some(shader_path) = self.initial_shader.take() {
-                            thread.send(RenderCmd::LoadShader(shader_path));
-                        }
-                        self.presenter = Some(thread);
-                        self.last_viewport = Some(viewport);
-                        tracing::info!(
-                            gpu = %gpu_name,
-                            vendor = format_args!("0x{gpu_vendor:04x}"),
-                            phys_w = viewport.phys_width,
-                            phys_h = viewport.phys_height,
-                            logical_w = viewport.logical_width,
-                            logical_h = viewport.logical_height,
-                            scale = viewport.scale_factor,
-                            wp_viewporter = has_vp,
-                            "Wayland wl_subsurface + libplacebo attached"
-                        );
                     }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "failed to attach libplacebo Wayland subsurface");
-                        self.last_error = Some(err.to_string());
+                    _ => {
+                        if let Some(video_rx) = self.video_rx.take() {
+                            let presenter = EmbeddedFramePresenter::new(viewport);
+                            let clock = Arc::clone(self.handle.clock());
+                            let (thread, mailbox) = PresenterThread::spawn_embedded(
+                                presenter,
+                                video_rx,
+                                clock,
+                                viewport,
+                                Arc::clone(&self.present_dropped),
+                            );
+                            for (path, slot) in self.pending_sub_loads.drain(..) {
+                                thread.send(RenderCmd::LoadSub { path, slot });
+                            }
+                            self.active_presenter_mode = Some(PresentationMode::EmbeddedTexture);
+                            self.frame_mailbox = Some(mailbox);
+                            self.presenter = Some(thread);
+                            self.last_viewport = Some(viewport);
+                            tracing::info!(
+                                phys_w = viewport.phys_width,
+                                phys_h = viewport.phys_height,
+                                logical_w = viewport.logical_width,
+                                logical_h = viewport.logical_height,
+                                scale = viewport.scale_factor,
+                                "EmbeddedTexture video presenter attached"
+                            );
+                        }
                     }
                 }
             }
@@ -2319,6 +2581,7 @@ impl PlayerView {
         };
         let ts = self.position_us;
         let out_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| PathBuf::from(h).join("Pictures"))
             .unwrap_or_else(std::env::temp_dir);
         let unix_ms = std::time::SystemTime::now()
@@ -2439,6 +2702,7 @@ impl PlayerView {
             }
         };
         let out_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| PathBuf::from(h).join("Videos"))
             .unwrap_or_else(std::env::temp_dir);
         let unix = std::time::SystemTime::now()
@@ -2471,6 +2735,7 @@ impl PlayerView {
             return;
         };
         let out_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|h| PathBuf::from(h).join("Videos"))
             .unwrap_or_else(std::env::temp_dir);
         let unix_ms = std::time::SystemTime::now()
@@ -3178,7 +3443,26 @@ impl PlayerView {
             }
         }
 
-        // 2. Incoming hover thumbnail frames.
+        // 2. Incoming hover thumbnail frames and embedded video texture updates.
+        if let Some(ref mailbox) = self.frame_mailbox
+            && let Ok(mut guard) = mailbox.lock()
+            && let Some(update) = guard.take()
+        {
+            match update {
+                MailboxUpdate::Frame(new_img) => {
+                    if let Some(old) = self.video_frame.replace(new_img) {
+                        self.retired_video_frames.push(old);
+                    }
+                    changed = true;
+                }
+                MailboxUpdate::Clear => {
+                    if let Some(old) = self.video_frame.take() {
+                        self.retired_video_frames.push(old);
+                    }
+                    changed = true;
+                }
+            }
+        }
         changed |= self.home.drain_thumbs();
         for (label, res) in self.home.drain_mounts() {
             changed = true;
@@ -7451,6 +7735,9 @@ fn window_focus_and_notify(view: &PlayerView, window: &mut Window, cx: &mut Cont
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.retired_video_frames.drain(..) {
+            let _ = window.drop_image(old);
+        }
         self.ensure_presenter(window);
         if let Some(ipc) = self.ipc_server.as_ref() {
             let reqs = ipc.poll_requests();
@@ -7498,6 +7785,8 @@ impl Render for PlayerView {
         let window_bg = to_gpui(c.window_bg);
 
         let has_video_surface = self.presenter.is_some();
+        let uses_native_subsurface =
+            self.active_presenter_mode == Some(PresentationMode::NativeSubsurface);
         let is_idle = self.state == PlaybackState::Idle;
         let is_playing = self.state == PlaybackState::Playing;
         let is_fullscreen = window.is_fullscreen();
@@ -7646,11 +7935,22 @@ impl Render for PlayerView {
                 .unwrap_or_else(|| "--:--".into())
         );
 
-        let root_bg = if has_video_surface && !is_idle && self.has_video_track {
+        let root_bg = if uses_native_subsurface && !is_idle && self.has_video_track {
             rgba(0x00000000)
+        } else if !uses_native_subsurface
+            && !is_idle
+            && self.has_video_track
+            && self.app_view == AppView::Player
+        {
+            rgb(0x000000)
         } else {
             window_bg
         };
+
+        #[cfg(target_os = "windows")]
+        let ui_font = "Segoe UI";
+        #[cfg(not(target_os = "windows"))]
+        let ui_font = "Noto Sans";
 
         let mut root = div()
             .id("veela-root")
@@ -7661,7 +7961,7 @@ impl Render for PlayerView {
             .justify_between()
             .size_full()
             .bg(root_bg)
-            .font_family("Noto Sans")
+            .font_family(ui_font)
             .text_color(text_primary)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(|view, evt: &ScrollEvent, _, cx| {
@@ -7784,6 +8084,56 @@ impl Render for PlayerView {
                 }
                 cx.notify();
             }));
+
+        if !uses_native_subsurface
+            && self.app_view == AppView::Player
+            && !is_idle
+            && self.has_video_track
+            && let Some(ref frame) = self.video_frame
+        {
+            let fsize = frame.size(0);
+            let fw = (fsize.width.0 as f32).max(1.0);
+            let fh = (fsize.height.0 as f32).max(1.0);
+            let zoom = self.video_geom.zoom.clamp(0.25, 5.0);
+            let (base_w, base_h) = match self.video_geom.aspect {
+                AspectMode::FillStretch => (vp_w.max(1.0), vp_h.max(1.0)),
+                other => {
+                    let target_aspect = match other {
+                        AspectMode::Auto => fw / fh,
+                        AspectMode::Ratio16x9 => 16.0 / 9.0,
+                        AspectMode::Ratio4x3 => 4.0 / 3.0,
+                        AspectMode::Ratio21x9 => 21.0 / 9.0,
+                        AspectMode::Ratio16x10 => 16.0 / 10.0,
+                        AspectMode::FillStretch => unreachable!(),
+                    };
+                    let vp_aspect = vp_w.max(1.0) / vp_h.max(1.0);
+                    if vp_aspect > target_aspect {
+                        let h = vp_h.max(1.0);
+                        (h * target_aspect, h)
+                    } else {
+                        let w = vp_w.max(1.0);
+                        (w, w / target_aspect)
+                    }
+                }
+            };
+            let box_w = base_w * zoom;
+            let box_h = base_h * zoom;
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        img(ImageSource::Render(Arc::clone(frame)))
+                            .w(px(box_w))
+                            .h(px(box_h))
+                            .object_fit(ObjectFit::Fill),
+                    ),
+            );
+        }
 
         // Frosted VLC Top Menu Bar + drag titlebar + tabs + window controls.
         if show_menu {
@@ -9207,8 +9557,8 @@ impl Render for PlayerView {
             st.dropped_frames = st
                 .dropped_frames
                 .saturating_add(self.present_dropped.load(Ordering::Relaxed));
-            if self.presenter.is_some() {
-                st.presenter_mode = PresentationMode::NativeSubsurface;
+            if let Some(mode) = self.active_presenter_mode {
+                st.presenter_mode = mode;
             }
             let stats_line = format_nerd_stats(&st);
             root = root.child(

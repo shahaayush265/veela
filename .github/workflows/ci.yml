@@ -39,17 +39,247 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Test cross-platform pure-Rust crates on Windows
-        run: >
-          cargo test
-          -p vl-core
-          -p vl-theme
-          -p vl-engine
-          -p vl-ui
-          -p vl-archive
-          -p vl-network
-          -p vl-media-tools
-          -p vl-remote
-          -p vl-platform-win
-          -p vl-platform-linux
+      - name: Install LLVM/Clang 18
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "18"
+
+      - name: Verify LIBCLANG_PATH and llvm-objdump
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:LIBCLANG_PATH -or -not (Test-Path $env:LIBCLANG_PATH)) {
+            throw "LIBCLANG_PATH is missing or invalid: '$env:LIBCLANG_PATH'"
+          }
+          $libclang = Join-Path $env:LIBCLANG_PATH "libclang.dll"
+          if (-not (Test-Path $libclang)) {
+            throw "libclang.dll not found at $libclang"
+          }
+          Get-Command llvm-objdump | Out-Null
+          Write-Host "LIBCLANG_PATH=$($env:LIBCLANG_PATH)"
+
+      - name: Install prebuilt FFmpeg shared (FFMPEG_DIR)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ffRoot = "C:\ffmpeg"
+          if (Test-Path $ffRoot) { Remove-Item -Recurse -Force $ffRoot }
+          $tmpDir = Join-Path $env:RUNNER_TEMP "ffmpeg-dl"
+          if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          $urls = @(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip",
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full-shared.7z"
+          )
+
+          $archive = $null
+          foreach ($url in $urls) {
+            $ext = if ($url.EndsWith(".7z")) { ".7z" } else { ".zip" }
+            $dest = Join-Path $tmpDir ("ffmpeg" + $ext)
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              Write-Host "Downloading FFmpeg (attempt $attempt): $url"
+              & curl.exe -fsSL --retry 2 --retry-delay 2 -o $dest $url
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $dest) -and ((Get-Item $dest).Length -gt 1048576)) {
+                $archive = $dest
+                break
+              }
+              Start-Sleep -Seconds 2
+            }
+            if ($archive) { break }
+          }
+          if (-not $archive) { throw "Failed to download FFmpeg from all candidate URLs." }
+
+          $extractDir = Join-Path $tmpDir "extracted"
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          if ($archive.EndsWith(".zip")) {
+            Expand-Archive -Path $archive -DestinationPath $extractDir -Force
+          } else {
+            & 7z x $archive "-o$extractDir" -y
+            if ($LASTEXITCODE -ne 0) { throw "7z extraction failed with exit code $LASTEXITCODE" }
+          }
+
+          $header = Get-ChildItem -Path $extractDir -Filter "avcodec.h" -Recurse | Select-Object -First 1
+          if (-not $header) { throw "include/libavcodec/avcodec.h not found in extracted FFmpeg archive" }
+          $srcRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $header.FullName))
+          New-Item -ItemType Directory -Force -Path $ffRoot | Out-Null
+          Copy-Item -Path "$srcRoot\*" -Destination $ffRoot -Recurse -Force
+
+          $required = @(
+            "$ffRoot\include\libavcodec\avcodec.h",
+            "$ffRoot\lib\avcodec.lib",
+            "$ffRoot\lib\swscale.lib",
+            "$ffRoot\bin\ffmpeg.exe"
+          )
+          foreach ($p in $required) {
+            if (-not (Test-Path $p)) { throw "Missing expected FFmpeg file: $p" }
+          }
+          $avcodecDll = Get-ChildItem -Path "$ffRoot\bin" -Filter "avcodec-*.dll" | Select-Object -First 1
+          if (-not $avcodecDll) { throw "Missing avcodec-*.dll in $ffRoot\bin" }
+
+          "FFMPEG_DIR=$ffRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "FFmpeg ready at $ffRoot ($($avcodecDll.Name))"
+
+      - name: Cache vcpkg libass & pkgconf
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed\x64-windows
+            C:\vcpkg\installed\vcpkg
+          key: windows-vcpkg-libass-v1-${{ runner.os }}
+
+      - name: Install libass and pkgconf via vcpkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "C:\vcpkg\vcpkg.exe" install libass:x64-windows pkgconf:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed with exit code $LASTEXITCODE" }
+
+          $pkgconfCandidates = @(
+            "C:\vcpkg\installed\x64-windows\tools\pkgconf\pkgconf.exe",
+            "C:\vcpkg\installed\x64-windows\bin\pkgconf.exe"
+          )
+          $pkgconfExe = $pkgconfCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $pkgconfExe) {
+            $found = Get-ChildItem -Path "C:\vcpkg\installed\x64-windows" -Filter "pkgconf.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $pkgconfExe = $found.FullName }
+          }
+          if (-not $pkgconfExe) { throw "pkgconf.exe not found under C:\vcpkg\installed\x64-windows" }
+
+          $pkgconfDir = Split-Path -Parent $pkgconfExe
+          $pkgConfigPath = "C:\vcpkg\installed\x64-windows\lib\pkgconfig"
+          if (-not (Test-Path (Join-Path $pkgConfigPath "libass.pc"))) {
+            throw "libass.pc not found in $pkgConfigPath"
+          }
+
+          "PKG_CONFIG=$pkgconfExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PKG_CONFIG_PATH=$pkgConfigPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $pkgconfDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\ffmpeg\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\vcpkg\installed\x64-windows\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          Write-Host "PKG_CONFIG=$pkgconfExe"
+          $env:PKG_CONFIG_PATH = $pkgConfigPath
+          & $pkgconfExe --cflags --libs libass
+          if ($LASTEXITCODE -ne 0) { throw "pkgconf --cflags --libs libass failed" }
+
+      - name: Clippy workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo clippy --workspace --all-targets
+          if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
+
+      - name: Test workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+
+      - name: Build vl-app and vl-probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build -p vl-app -p vl-probe
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+
+      - name: Stage binaries, verify PE imports, and run isolated runtime checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "veela-ci-stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item "target\debug\veela.exe" -Destination $stage -Force
+          Copy-Item "target\debug\vl-probe-worker.exe" -Destination $stage -Force
+          Copy-Item "C:\ffmpeg\bin\ffmpeg.exe" -Destination $stage -Force
+          Copy-Item "C:\ffmpeg\bin\*.dll" -Destination $stage -Force
+          Copy-Item "C:\vcpkg\installed\x64-windows\bin\*.dll" -Destination $stage -Force
+
+          $sys32 = Join-Path $env:SystemRoot "System32"
+          $stagedByName = @{}
+          Get-ChildItem -Path $stage -File | ForEach-Object {
+            $stagedByName[$_.Name.ToLowerInvariant()] = $_.FullName
+          }
+
+          $queue = [System.Collections.Generic.Queue[string]]::new()
+          $visited = [System.Collections.Generic.HashSet[string]]::new()
+          foreach ($entry in @("veela.exe", "vl-probe-worker.exe", "ffmpeg.exe")) {
+            $queue.Enqueue((Join-Path $stage $entry))
+          }
+          Get-ChildItem -Path $stage -Filter "*.dll" -File | ForEach-Object {
+            $queue.Enqueue($_.FullName)
+          }
+
+          $missing = [System.Collections.Generic.List[string]]::new()
+          while ($queue.Count -gt 0) {
+            $bin = $queue.Dequeue()
+            $key = $bin.ToLowerInvariant()
+            if (-not $visited.Add($key)) { continue }
+
+            $dump = & llvm-objdump -p $bin
+            if ($LASTEXITCODE -ne 0) { throw "llvm-objdump failed on $bin" }
+
+            foreach ($line in $dump) {
+              if ($line -match '^\s*DLL Name:\s*(.+?)\s*$') {
+                $dll = $Matches[1].Trim()
+                $dllLower = $dll.ToLowerInvariant()
+                if ($stagedByName.ContainsKey($dllLower)) {
+                  $queue.Enqueue($stagedByName[$dllLower])
+                } elseif ($dllLower -match '^(api-ms-win-|ext-ms-win-)') {
+                  continue
+                } elseif (Test-Path (Join-Path $sys32 $dll)) {
+                  continue
+                } else {
+                  $missing.Add("$(Split-Path -Leaf $bin) -> $dll")
+                }
+              }
+            }
+          }
+
+          if ($missing.Count -gt 0) {
+            $missing | ForEach-Object { Write-Error "Missing non-system DLL import: $_" }
+            throw "PE dependency verification failed with $($missing.Count) missing import(s)."
+          }
+          Write-Host "PE import verification passed across $($visited.Count) binaries/DLLs."
+
+          # Strip C:\ffmpeg\bin and C:\vcpkg\installed\x64-windows\bin from PATH to prove self-containment.
+          $filteredPath = ($env:PATH -split ';') | Where-Object {
+            $p = $_.Trim().TrimEnd('\').ToLowerInvariant()
+            $p -and ($p -ne 'c:\ffmpeg\bin') -and ($p -ne 'c:\vcpkg\installed\x64-windows\bin')
+          }
+          $env:PATH = $filteredPath -join ';'
+
+          $mediaDir = Join-Path $stage "test_media"
+          New-Item -ItemType Directory -Force -Path $mediaDir | Out-Null
+          $testMp4 = Join-Path $mediaDir "synthetic.mp4"
+          $ffmpegExe = Join-Path $stage "ffmpeg.exe"
+          $veelaExe = Join-Path $stage "veela.exe"
+
+          & $ffmpegExe -y -hide_banner -loglevel error -f lavfi -i testsrc=size=320x240:rate=30 -f lavfi -i sine=frequency=440 -t 3 $testMp4
+          if ($LASTEXITCODE -ne 0) { throw "Failed to synthesize test MP4" }
+
+          foreach ($cliArgs in @(
+            @("--dump-themes"),
+            @("--check-contrast"),
+            @("--smoke-test"),
+            @("--hardening-audit"),
+            @("--probe", $testMp4),
+            @("--decode-smoke", $testMp4),
+            @("--phase3-smoke", $testMp4),
+            @("--phase4-smoke", $testMp4)
+          )) {
+            Write-Host "Running: veela.exe $($cliArgs -join ' ')"
+            & $veelaExe @cliArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "veela.exe $($cliArgs -join ' ') failed with exit code $LASTEXITCODE"
+            }
+          }

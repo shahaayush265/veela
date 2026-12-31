@@ -198,12 +198,25 @@ impl MediaLibrary {
         Ok(Self { conn })
     }
 
-    /// Default XDG database location (`$XDG_DATA_HOME/veela/library.db`).
+    /// Default database location (`$XDG_DATA_HOME/veela/library.db`,
+    /// `$HOME/.local/share/veela/library.db`, or `%LOCALAPPDATA%\veela\library.db` / `%USERPROFILE%`).
     pub fn default_db_path() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(xdg).join("veela").join("library.db"));
         }
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/veela/library.db"))
+        #[cfg(target_os = "windows")]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("veela").join("library.db"));
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(home).join(".local/share/veela/library.db"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("veela").join("library.db"));
+        }
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join(".local/share/veela/library.db"))
     }
 
     /// Recursively indexes media files inside `root` in a single batched transaction.

@@ -1,11 +1,11 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "GPU-accelerated Rust media player built on FFmpeg, libplacebo, libass, and GPUI",
   "homepage": "https://github.com/shahaayush265/veela",
   "license": "GPL-3.0-or-later",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/shahaayush265/veela/releases/download/v1.0.0/veela-v1.0.0-x86_64-windows.zip",
+      "url": "https://github.com/shahaayush265/veela/releases/download/v1.0.3/veela-v1.0.3-x86_64-windows.zip",
       "hash": ""
     }
   },

@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(feature = "gpui-window")]
 mod auto_sub;
 #[cfg(feature = "gpui-window")]
@@ -198,7 +203,37 @@ fn parse_source(raw: &str) -> MediaSource {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_needed() {
+    use std::ffi::c_void;
+
+    const STD_OUTPUT_HANDLE: u32 = (-11_i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12_i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1_isize) as *mut c_void;
+
+    #[allow(unsafe_code)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+
+    let is_missing = |h: *mut c_void| h.is_null() || h == INVALID_HANDLE_VALUE;
+    #[allow(unsafe_code)]
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        if is_missing(out) && is_missing(err) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    attach_parent_console_if_needed();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

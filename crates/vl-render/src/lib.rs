@@ -5,6 +5,9 @@
 //! using `wp_viewporter` for pixel-exact fractional DPI scaling and `pl_rect2df_aspect_copy`
 //! to scale smoothly to maximized and fullscreen viewports.
 
+pub mod embedded;
+pub use embedded::EmbeddedFramePresenter;
+
 use std::ffi::c_void;
 #[cfg(all(feature = "placebo-native", target_os = "linux"))]
 use std::ffi::{CStr, c_char, c_int};

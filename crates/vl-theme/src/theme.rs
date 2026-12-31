@@ -218,12 +218,25 @@ impl ThemeRegistry {
         items
     }
 
-    /// Returns the default user themes directory (`$XDG_CONFIG_HOME/veela/themes`).
+    /// Returns the default user themes directory (`$XDG_CONFIG_HOME/veela/themes`,
+    /// `$HOME/.config/veela/themes`, or `%APPDATA%\veela\themes` / `%USERPROFILE%\.config\veela\themes`).
     pub fn user_themes_dir() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(xdg).join("veela").join("themes"));
         }
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/veela/themes"))
+        #[cfg(target_os = "windows")]
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(appdata).join("veela").join("themes"));
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(home).join(".config/veela/themes"));
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(appdata).join("veela").join("themes"));
+        }
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join(".config/veela/themes"))
     }
 
     /// Reloads built-ins plus any user themes in `user_themes_dir()` (supports hot-reload).

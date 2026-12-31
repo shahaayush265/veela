@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.3 (2026-12-31)
+- **Windows Video Presenter (`EmbeddedTexture`):** Implemented the cross-platform `EmbeddedFramePresenter` (`vl-render`) and `VideoFrameConverter` (`libswscale` BGRA scaling + colorspace conversion in `vl-ffmpeg`) feeding GPUI's D3D11/DirectComposition `RenderImage` pipeline with immediate retired-texture eviction, `VideoGeometry` (crop/rotation/flip/zoom), `ColorAdjustments`, `AssSubtitleEngine` (`libass`) overlay compositing, and paused-frame updates.
+- **Windows Platform & Tooling Parity:** Configured `vl-subtitle` MSVC `pkgconf`/`vcpkg` build discovery, Windows `SetThreadExecutionState` sleep inhibition (`vl-platform-win`), `APPDATA`/`LOCALAPPDATA`/`USERPROFILE` path fallbacks, sibling `ffmpeg.exe` resolution, `CREATE_NO_WINDOW` child process spawning, native Windows file/folder dialogs, `VERSIONINFO` resource embedding, and `windows_subsystem = "windows"` with parent-console attachment for CLI invocations.
+- **Windows CI & Portable Release (`x86_64-windows.zip`):** Added `windows-check` CI verification (clippy, workspace tests, PE import audit, and isolated runtime smoke tests) and `release-windows` packaging a self-contained portable `veela-v1.0.3-x86_64-windows.zip` containing `veela.exe`, `vl-probe-worker.exe`, `ffmpeg.exe`, FFmpeg/`libass` runtime DLLs, and `SHA256SUMS.txt`.
+
 ## v1.0.2 (2026-12-31)
 - **Frosted-Glass Pause Overlay:** Wired the delayed Pause Overlay directly into `libplacebo`'s real GPU Acrylic backdrop blur (`BlurRect` across the full video area below the top bar) with a lighter frosted-glass tint so the blurred frame shines through naturally.
 - **Negative Metadata Cache:** Added a 24-hour `.miss` marker under `~/.cache/veela/posters/` so unmatchable filenames are never re-queried on every folder visit, keeping Home navigation snappy.

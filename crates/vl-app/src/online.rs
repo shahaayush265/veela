@@ -391,8 +391,19 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+#[cfg(windows)]
+fn configure_no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_no_window(_cmd: &mut Command) {}
+
 fn curl_get(url: &str, extra_headers: &[(&str, &str)]) -> Result<String, String> {
     let mut cmd = Command::new("curl");
+    configure_no_window(&mut cmd);
     cmd.args(["-sSL", "--max-time", "3", "--fail"]);
     for (k, v) in extra_headers {
         cmd.arg("-H").arg(format!("{k}: {v}"));
@@ -414,7 +425,9 @@ fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let out = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    configure_no_window(&mut cmd);
+    let out = cmd
         .args(["-sSL", "--max-time", "5", "--fail", "-o"])
         .arg(dest)
         .arg(url)

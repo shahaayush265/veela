@@ -62,10 +62,17 @@ impl ProbeSupervisor {
         if self.child.is_some() {
             return Ok(());
         }
-        let mut child = Command::new(&self.bin_path)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&self.bin_path);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn vl-probe-worker: {e}"))?;
         let stdin = child.stdin.take().ok_or("missing worker stdin")?;

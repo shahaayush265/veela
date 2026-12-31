@@ -7,12 +7,19 @@ pub use convert::{
     is_subtitle_file, normalize_to_ass, srt_or_vtt_to_ass,
 };
 
+#[cfg(feature = "libass-native")]
 use std::collections::HashSet;
+#[cfg(feature = "libass-native")]
 use std::collections::hash_map::DefaultHasher;
+#[cfg(feature = "libass-native")]
 use std::ffi::c_void;
+#[cfg(feature = "libass-native")]
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "libass-native")]
 use std::path::Path;
+#[cfg(feature = "libass-native")]
 use std::ptr::NonNull;
+#[cfg(feature = "libass-native")]
 use vl_core::{RvError, RvResult};
 
 /// Single alpha-mask glyph bitmap rasterized by `libass` at native display resolution.

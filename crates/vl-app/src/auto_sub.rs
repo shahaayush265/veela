@@ -29,23 +29,64 @@ pub struct WhisperRuntime {
     pub is_python_whisper: bool,
 }
 
+fn user_home() -> Option<std::ffi::OsString> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+}
+
+#[cfg(windows)]
+fn configure_no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_no_window(_cmd: &mut Command) {}
+
 fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = user_home() {
         dirs.push(PathBuf::from(home).join(".local/bin"));
     }
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs.push(PathBuf::from("/usr/bin"));
+    #[cfg(not(windows))]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
     for name in names {
         for dir in &dirs {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
+            #[cfg(windows)]
+            if !name.to_ascii_lowercase().ends_with(".exe") {
+                let exe_cand = dir.join(format!("{name}.exe"));
+                if exe_cand.is_file() {
+                    return Some(exe_cand);
+                }
+            }
         }
     }
     None
+}
+
+fn find_ffmpeg() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let bin_name = "ffmpeg.exe";
+    #[cfg(not(windows))]
+    let bin_name = "ffmpeg";
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    find_in_path(&["ffmpeg"])
 }
 
 fn find_ggml_model() -> Option<PathBuf> {
@@ -56,7 +97,10 @@ fn find_ggml_model() -> Option<PathBuf> {
         }
     }
     let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        search_dirs.push(PathBuf::from(local).join("veela/models"));
+    }
+    if let Some(home) = user_home() {
         let h = PathBuf::from(home);
         search_dirs.push(h.join(".local/share/veela/models"));
         search_dirs.push(h.join(".cache/whisper"));
@@ -122,7 +166,8 @@ fn choose_output_srt(media_path: &Path) -> PathBuf {
     }
     let cache_dir = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| user_home().map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
         .join("veela/subs");
     let _ = std::fs::create_dir_all(&cache_dir);
@@ -148,7 +193,7 @@ pub fn spawn_generate_subtitles(media_path: PathBuf, tx: Sender<AutoSubEvent>) {
                 ));
                 return;
             }
-            let Some(ffmpeg) = find_in_path(&["ffmpeg"]) else {
+            let Some(ffmpeg) = find_ffmpeg() else {
                 let _ = tx.send(AutoSubEvent::Unavailable(
                     "ffmpeg is required to extract audio for subtitle generation.".into(),
                 ));
@@ -169,7 +214,9 @@ pub fn spawn_generate_subtitles(media_path: PathBuf, tx: Sender<AutoSubEvent>) {
             let tmp_srt = out_base.with_extension("srt");
 
             let _ = tx.send(AutoSubEvent::Status("Extracting audio…".into()));
-            let ff_ok = Command::new(&ffmpeg)
+            let mut ff_cmd = Command::new(&ffmpeg);
+            configure_no_window(&mut ff_cmd);
+            let ff_ok = ff_cmd
                 .args(["-y", "-loglevel", "error", "-i"])
                 .arg(&media_path)
                 .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
@@ -189,8 +236,9 @@ pub fn spawn_generate_subtitles(media_path: PathBuf, tx: Sender<AutoSubEvent>) {
 
             let _ = tx.send(AutoSubEvent::Status("Transcribing locally…".into()));
             let run_ok = if rt.is_python_whisper {
-                Command::new(&rt.binary)
-                    .arg(&wav_path)
+                let mut cmd = Command::new(&rt.binary);
+                configure_no_window(&mut cmd);
+                cmd.arg(&wav_path)
                     .args(["--output_format", "srt", "--output_dir"])
                     .arg(&tmp_dir)
                     .stdin(Stdio::null())
@@ -201,8 +249,9 @@ pub fn spawn_generate_subtitles(media_path: PathBuf, tx: Sender<AutoSubEvent>) {
                     .unwrap_or(false)
             } else {
                 let model = rt.model.as_deref().unwrap_or_else(|| Path::new(""));
-                Command::new(&rt.binary)
-                    .args(["-m"])
+                let mut cmd = Command::new(&rt.binary);
+                configure_no_window(&mut cmd);
+                cmd.args(["-m"])
                     .arg(model)
                     .args(["-f"])
                     .arg(&wav_path)

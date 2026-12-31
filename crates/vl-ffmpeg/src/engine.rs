@@ -82,6 +82,47 @@ impl RawVideoFrame {
     pub fn as_raw_ptr(&self) -> *const c_void {
         self.ptr.cast()
     }
+
+    /// Clones this frame handle via `av_frame_clone` (zero pixel copy; increments `AVBufferRef` refcount).
+    #[allow(unsafe_code)]
+    pub fn try_clone(&self) -> RvResult<Self> {
+        if self.ptr.is_null() {
+            return Err(RvError::InvalidOperation(
+                "cannot clone null RawVideoFrame".into(),
+            ));
+        }
+        let cloned = unsafe { ffmpeg_sys_next::av_frame_clone(self.ptr) };
+        if cloned.is_null() {
+            return Err(RvError::InvalidOperation(
+                "av_frame_clone returned null".into(),
+            ));
+        }
+        Ok(Self {
+            ptr: cloned,
+            pts_us: self.pts_us,
+            epoch: self.epoch,
+            width: self.width,
+            height: self.height,
+        })
+    }
+
+    #[cfg(test)]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn from_owned_raw_ptr(
+        ptr: *mut ffmpeg_sys_next::AVFrame,
+        pts_us: i64,
+        epoch: SeekEpoch,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            ptr,
+            pts_us,
+            epoch,
+            width,
+            height,
+        }
+    }
 }
 
 impl Drop for RawVideoFrame {

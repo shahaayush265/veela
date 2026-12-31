@@ -97,12 +97,25 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Default XDG config path (`$XDG_CONFIG_HOME/veela/config.toml`).
+    /// Default config path (`$XDG_CONFIG_HOME/veela/config.toml`, `$HOME/.config/veela/config.toml`,
+    /// or `%APPDATA%\veela\config.toml` / `%USERPROFILE%\.config\veela\config.toml` on Windows).
     pub fn default_config_path() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(xdg).join("veela").join("config.toml"));
         }
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/veela/config.toml"))
+        #[cfg(target_os = "windows")]
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(appdata).join("veela").join("config.toml"));
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(home).join(".config/veela/config.toml"));
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(appdata).join("veela").join("config.toml"));
+        }
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join(".config/veela/config.toml"))
     }
 
     /// Loads settings from `path`, returning defaults cleanly if missing or invalid.

@@ -2,6 +2,8 @@
 //! `vl-core::MediaEngine` with bounded queues, `seek_epoch` fencing, and `AVIOInterruptCB`.
 
 #[cfg(feature = "ffmpeg-native")]
+pub mod convert;
+#[cfg(feature = "ffmpeg-native")]
 pub mod engine;
 #[cfg(feature = "ffmpeg-native")]
 pub mod hwdec;
@@ -10,6 +12,8 @@ pub mod thumb;
 #[cfg(feature = "ffmpeg-native")]
 pub mod waveform;
 
+#[cfg(feature = "ffmpeg-native")]
+pub use convert::VideoFrameConverter;
 #[cfg(feature = "ffmpeg-native")]
 pub use engine::{FfmpegEngine, LiveSubEvent, RawVideoFrame};
 #[cfg(feature = "ffmpeg-native")]

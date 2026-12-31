@@ -211,7 +211,9 @@ impl StreamRecorder {
         if let Some(parent) = output_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let child = Command::new("ffmpeg")
+        let mut cmd = Command::new(resolve_ffmpeg_bin());
+        configure_no_window(&mut cmd);
+        let child = cmd
             .args([
                 "-y",
                 "-hide_banner",
@@ -256,8 +258,37 @@ impl Drop for StreamRecorder {
     }
 }
 
+#[cfg(windows)]
+const FFMPEG_BIN_NAME: &str = "ffmpeg.exe";
+#[cfg(not(windows))]
+const FFMPEG_BIN_NAME: &str = "ffmpeg";
+
+fn resolve_ffmpeg_bin() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(FFMPEG_BIN_NAME);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from(FFMPEG_BIN_NAME)
+}
+
+#[cfg(windows)]
+fn configure_no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_no_window(_cmd: &mut Command) {}
+
 fn run_ffmpeg(args: &[String]) -> Result<(), MediaToolError> {
-    let out = Command::new("ffmpeg").args(args).output()?;
+    let mut cmd = Command::new(resolve_ffmpeg_bin());
+    configure_no_window(&mut cmd);
+    let out = cmd.args(args).output()?;
     if out.status.success() {
         Ok(())
     } else {
