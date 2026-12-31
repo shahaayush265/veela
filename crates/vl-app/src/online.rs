@@ -313,9 +313,15 @@ fn cache_hash(key: &str) -> String {
     format!("{hash:016x}")
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 /// Returns the local poster cache path for a cleaned query key.
 pub fn poster_cache_path(key: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home_dir()?;
     Some(
         home.join(".cache")
             .join("veela")
@@ -325,13 +331,50 @@ pub fn poster_cache_path(key: &str) -> Option<PathBuf> {
 }
 
 fn metadata_cache_path(key: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home_dir()?;
     Some(
         home.join(".cache")
             .join("veela")
             .join("posters")
             .join(format!("{}.json", cache_hash(key))),
     )
+}
+
+fn miss_cache_path(key: &str) -> Option<PathBuf> {
+    let home = user_home_dir()?;
+    Some(
+        home.join(".cache")
+            .join("veela")
+            .join("posters")
+            .join(format!("{}.miss", cache_hash(key))),
+    )
+}
+
+fn is_negative_cached(key: &str) -> bool {
+    const MISS_TTL_SECS: u64 = 24 * 3600;
+    let Some(path) = miss_cache_path(key) else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    modified
+        .elapsed()
+        .map(|d| d.as_secs() < MISS_TTL_SECS)
+        .unwrap_or(false)
+}
+
+fn mark_negative_cached(key: &str) {
+    let Some(path) = miss_cache_path(key) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, b"");
 }
 
 fn url_encode(s: &str) -> String {
@@ -407,6 +450,9 @@ pub fn fetch_metadata_for_episode(
         && let Ok(cached) = serde_json::from_str::<MediaMetadata>(&text)
     {
         return Some(cached);
+    }
+    if is_negative_cached(&cache_key) {
+        return None;
     }
 
     let encoded = url_encode(key);
@@ -594,6 +640,7 @@ pub fn fetch_metadata_for_episode(
         return Some(meta);
     }
 
+    mark_negative_cached(&cache_key);
     None
 }
 

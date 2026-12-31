@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.2 (2026-12-31)
+- **Frosted-Glass Pause Overlay:** Wired the delayed Pause Overlay directly into `libplacebo`'s real GPU Acrylic backdrop blur (`BlurRect` across the full video area below the top bar) with a lighter frosted-glass tint so the blurred frame shines through naturally.
+- **Negative Metadata Cache:** Added a 24-hour `.miss` marker under `~/.cache/veela/posters/` so unmatchable filenames are never re-queried on every folder visit, keeping Home navigation snappy.
+- **Persistent Home State:** Remembers the last visited folder, view mode (`Grid` / `List`), and sort order (`Name` / `Size` / `Modified`, asc/desc) across restarts in `~/.config/veela/home_state.json`.
+- **List View `Quality` & `Duration` Columns:** Displays probed resolution/HDR tags (`4K HDR`, `1080p`, `720p`) and durations right inside List view rows alongside `Name`, `Size`, and `Modified`.
+- **One-Click Cache Clear:** Added `Clear Thumbnail & Poster Cache` (`tools.clear_cache`) in the Command Palette (`Ctrl+K`) to wipe `~/.cache/veela/{thumbnails,posters}` and refresh the active view.
+
 ## v1.0.1 (2026-12-26)
 - **Home File Explorer (`AppView::Home`):** New VLC 4-inspired top-level video browser with `Places` (`Home`, `Videos`, `Downloads`, `Desktop`, plus persisted pinned folder bookmarks), mounted **and unmounted** Linux drives (`lsblk` + click-to-mount via `udisksctl`), smart-truncated interactive breadcrumbs, `Ctrl+L` standard editable path bar, live `Filter folder…` input, `Grid` / `List` views, symmetric centered grid container, explicit scrollbar track & thumb, column-header sorting (`Name` / `Size` / `Modified`), layered folder icons, row-wise arrow navigation, and Windows File Explorer–style type-to-seek with exact auto-scrolling.
 - **Right-Click Context Menu:** Added `Play` / `Open Folder`, `Play Next`, `Add to Queue`, `Copy Path`, `Reveal in Files` (`xdg-open`), `Play Folder`, and `Pin to Places` / `Unpin from Places` with exact cursor positioning and dropdown animation.

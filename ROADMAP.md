@@ -8,20 +8,20 @@
 
 ### Streaming Client & Metadata
 - [ ] **Optional TMDb / OMDb API key settings** in Preferences (`Ctrl+,`) for higher-coverage movie metadata & backdrops.
-- [ ] **Real Gaussian blur behind the Pause Overlay** (via `libplacebo` / shader pass on the paused frame instead of alpha darkening alone).
+- [x] **Real Gaussian blur behind the Pause Overlay** (via `libplacebo` Acrylic blur pass on the paused frame).
 - [ ] **Folder-level poster opt-in** (right-click `"Fetch Poster for Folder"` so generic folder names never auto-match).
 - [ ] **In-app subtitle preview & sync offset** directly from the `Download Subtitles Online…` modal.
-- [ ] **Negative metadata cache** (`.miss` marker with TTL) so unmatchable filenames are never re-queried on every folder visit.
+- [x] **Negative metadata cache** (`.miss` marker with TTL) so unmatchable filenames are never re-queried on every folder visit.
 
 ### Explorer & Text Input
 - [ ] **Mouse click-to-position caret, drag selection, and double-click word selection** in `TextInputState` via GPUI `LineLayout::x_for_index`.
 - [ ] **Horizontal scroll clamping** in long single-line inputs (path bar, Open URL modal).
-- [ ] **List view Duration & Quality columns** alongside Name / Size / Modified.
-- [ ] **Remember last visited folder** & last sort/view mode (`Grid` vs `List`) across restarts.
+- [x] **List view Duration & Quality columns** alongside Name / Size / Modified.
+- [x] **Remember last visited folder** & last sort/view mode (`Grid` vs `List`) across restarts.
 
 ### Playback & Testing
 - [ ] **Integration tests for HLS/DASH multi-program stream switching** and mid-stream reconnects.
-- [ ] **Clear Cache button** in Preferences (`Ctrl+,`) to wipe thumbnails, posters, and metadata JSONs.
+- [x] **Clear Cache action** (`tools.clear_cache` in Command Palette `Ctrl+K`) to wipe thumbnails, posters, and metadata JSONs.
 
 ## Future — `v1.2.0`+
 - [ ] **Windows & macOS release builds** (DX12 / Metal presenter validation, installers, Scoop / Winget / Homebrew).

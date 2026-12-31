@@ -1891,6 +1891,12 @@ impl PlayerView {
             ("tools.export_gif", "Export A-B Clip (GIF)", "Tools", None),
             ("tools.preferences", "Preferences…", "Tools", Some("Ctrl+,")),
             (
+                "tools.clear_cache",
+                "Clear Thumbnail & Poster Cache",
+                "Tools",
+                None,
+            ),
+            (
                 "playback.bookmark_add",
                 "Add Bookmark",
                 "Playback",
@@ -3834,6 +3840,20 @@ impl PlayerView {
             "tools.export_clip" => self.export_ab_clip(false),
             "tools.export_gif" => self.export_ab_clip(true),
             "tools.preferences" => self.open_modal(ModalKind::Preferences),
+            "tools.clear_cache" => {
+                if let Some(home) = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                {
+                    let cache_root = home.join(".cache").join("veela");
+                    let _ = std::fs::remove_dir_all(cache_root.join("thumbnails"));
+                    let _ = std::fs::remove_dir_all(cache_root.join("posters"));
+                }
+                self.media_metadata = None;
+                self.media_poster = None;
+                self.home.reload();
+                self.show_osd("Cleared thumbnail & poster cache");
+            }
             "playback.bookmark_add" => self.add_bookmark_at_current(),
             "playback.undo_seek" => self.undo_last_seek(),
             "sub.sync_heard" => {
@@ -8335,7 +8355,7 @@ impl Render for PlayerView {
             };
             let synopsis = meta.episode_plot.as_deref().or(meta.plot.as_deref());
             let cast_line = (!meta.cast.is_empty()).then(|| meta.cast.join(", "));
-            let bg_alpha_u32 = (pause_alpha * 184.0).round().clamp(0.0, 255.0) as u32;
+            let bg_alpha_u32 = (pause_alpha * 116.0).round().clamp(0.0, 255.0) as u32;
             let slide_y = (1.0 - pause_alpha) * 14.0;
             root = root.child(
                 div()
@@ -10358,6 +10378,27 @@ impl Render for PlayerView {
             if show_menu {
                 push_rect(&mut blur_rects, 0.0, 0.0, vp_w, 38.0, 0.0, 1.0);
             }
+            if pause_alpha > 0.02
+                && self.app_view == AppView::Player
+                && self.state == PlaybackState::Paused
+                && self.media_metadata.is_some()
+                && self.active_modal.is_none()
+                && !self.palette_open
+                && !self.library_open
+                && !self.playlist_open
+                && !self.eq_open
+                && self.open_menu.is_none()
+            {
+                push_rect(
+                    &mut blur_rects,
+                    0.0,
+                    36.0,
+                    vp_w,
+                    (vp_h - 36.0).max(1.0),
+                    0.0,
+                    pause_alpha,
+                );
+            }
             if show_hud || self.hud_anim > 0.02 {
                 let dock_h = 52.0_f32;
                 let dock_y = vp_h - 16.0 - dock_h;
@@ -11098,7 +11139,7 @@ impl PlayerView {
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| {
-                                v.home.view_mode = crate::home_view::HomeViewMode::Grid;
+                                v.home.set_view_mode(crate::home_view::HomeViewMode::Grid);
                                 cx.notify();
                             }))
                             .child("Grid"),
@@ -11121,7 +11162,7 @@ impl PlayerView {
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| {
-                                v.home.view_mode = crate::home_view::HomeViewMode::List;
+                                v.home.set_view_mode(crate::home_view::HomeViewMode::List);
                                 cx.notify();
                             }))
                             .child("List"),
@@ -11208,6 +11249,22 @@ impl PlayerView {
                     )
                     .child(
                         div()
+                            .w(px(76.0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(0xb8b2ab))
+                            .child("Quality"),
+                    )
+                    .child(
+                        div()
+                            .w(px(68.0))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(0xb8b2ab))
+                            .child("Duration"),
+                    )
+                    .child(
+                        div()
                             .id("home-col-modified")
                             .w(px(100.0))
                             .flex_shrink_0()
@@ -11246,6 +11303,13 @@ impl PlayerView {
                 let name_lbl = entry.name.clone();
                 let size_lbl = entry.size_label.clone();
                 let mod_lbl = entry.modified_label.clone();
+                let meta_opt = self.home.meta_for(&entry.path);
+                let qual_lbl = meta_opt
+                    .and_then(|m| m.res_tag.clone())
+                    .unwrap_or_else(|| "—".to_string());
+                let dur_lbl = meta_opt
+                    .and_then(|m| m.duration_label.clone())
+                    .unwrap_or_else(|| "—".to_string());
 
                 list = list.child(
                     div()
@@ -11316,6 +11380,22 @@ impl PlayerView {
                                 .text_xs()
                                 .text_color(rgb(0xa8a29b))
                                 .child(size_lbl),
+                        )
+                        .child(
+                            div()
+                                .w(px(76.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(amber)
+                                .child(qual_lbl),
+                        )
+                        .child(
+                            div()
+                                .w(px(68.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(0xa8a29b))
+                                .child(dur_lbl),
                         )
                         .child(
                             div()
@@ -11920,6 +12000,11 @@ impl PlayerView {
                             } else {
                                 p5.parent().unwrap_or(p5.as_path())
                             };
+                            #[cfg(target_os = "windows")]
+                            let _ = std::process::Command::new("explorer").arg(target).spawn();
+                            #[cfg(target_os = "macos")]
+                            let _ = std::process::Command::new("open").arg(target).spawn();
+                            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
                             let _ = std::process::Command::new("xdg-open").arg(target).spawn();
                             cx.notify();
                         },
@@ -12054,7 +12139,9 @@ impl Default for PersistedWindowState {
 }
 
 fn window_state_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
     Some(home.join(".config").join("veela").join("window_state.json"))
 }
 

@@ -33,3 +33,22 @@ jobs:
 
       - name: Check core & plugin tests
         run: cargo test -p vl-core -p vl-plugin
+
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test cross-platform pure-Rust crates on Windows
+        run: >
+          cargo test
+          -p vl-core
+          -p vl-theme
+          -p vl-engine
+          -p vl-ui
+          -p vl-archive
+          -p vl-network
+          -p vl-media-tools
+          -p vl-remote
+          -p vl-platform-win

@@ -18,23 +18,64 @@ const VIDEO_EXTS: &[&str] = &[
     "m3u8", "mp3", "flac", "ogg", "wav", "m4a",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HomeSortField {
     Name,
     Size,
     Modified,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HomeViewMode {
     Grid,
     List,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HomeSort {
     pub field: HomeSortField,
     pub ascending: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedHomeState {
+    last_dir: Option<PathBuf>,
+    view_mode: HomeViewMode,
+    sort: HomeSort,
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn home_state_path() -> Option<PathBuf> {
+    let home = user_home_dir()?;
+    Some(home.join(".config").join("veela").join("home_state.json"))
+}
+
+fn load_home_state() -> Option<PersistedHomeState> {
+    let path = home_state_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn save_home_state(dir: &Path, view_mode: HomeViewMode, sort: HomeSort) {
+    let Some(path) = home_state_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let state = PersistedHomeState {
+        last_dir: Some(dir.to_path_buf()),
+        view_mode,
+        sort,
+    };
+    if let Ok(json) = serde_json::to_string(&state) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 impl Default for HomeSort {
@@ -147,8 +188,16 @@ pub struct HomeViewState {
 
 impl HomeViewState {
     pub fn new(initial_dir: PathBuf) -> Self {
+        let persisted = load_home_state();
+        let initial_view_mode = persisted
+            .as_ref()
+            .map(|p| p.view_mode)
+            .unwrap_or(HomeViewMode::Grid);
+        let initial_sort = persisted.as_ref().map(|p| p.sort).unwrap_or_default();
         let dir = if initial_dir.is_dir() {
             initial_dir
+        } else if let Some(last) = persisted.and_then(|p| p.last_dir).filter(|p| p.is_dir()) {
+            last
         } else {
             default_home_dir()
         };
@@ -215,8 +264,8 @@ impl HomeViewState {
             path_editing: false,
             path_input_state: TextInputState::default(),
             pinned_dirs: load_pinned_dirs(),
-            sort: HomeSort::default(),
-            view_mode: HomeViewMode::Grid,
+            sort: initial_sort,
+            view_mode: initial_view_mode,
             show_all_files: false,
             context_menu: None,
             context_menu_opened_at: None,
@@ -252,6 +301,7 @@ impl HomeViewState {
         self.current_dir = dir;
         self.context_menu = None;
         self.type_seek_buf.clear();
+        save_home_state(&self.current_dir, self.view_mode, self.sort);
         self.reload();
     }
 
@@ -361,7 +411,13 @@ impl HomeViewState {
 
     pub fn toggle_sort(&mut self, field: HomeSortField) {
         self.sort.toggle(field);
+        save_home_state(&self.current_dir, self.view_mode, self.sort);
         self.sort_and_filter();
+    }
+
+    pub fn set_view_mode(&mut self, mode: HomeViewMode) {
+        self.view_mode = mode;
+        save_home_state(&self.current_dir, self.view_mode, self.sort);
     }
 
     pub fn sort_and_filter(&mut self) {
@@ -482,7 +538,7 @@ impl HomeViewState {
 }
 
 pub fn default_home_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = user_home_dir() {
         let videos = home.join("Videos");
         if videos.is_dir() {
             return videos;
@@ -493,7 +549,7 @@ pub fn default_home_dir() -> PathBuf {
 }
 
 pub fn quick_places() -> Vec<(&'static str, PathBuf)> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let Some(home) = user_home_dir() else {
         return Vec::new();
     };
     let candidates = [
@@ -506,34 +562,63 @@ pub fn quick_places() -> Vec<(&'static str, PathBuf)> {
 }
 
 pub fn mounted_drives() -> Vec<(String, PathBuf)> {
-    let mut out = vec![("root".to_string(), PathBuf::from("/"))];
-    for base in ["/run/media", "/media", "/mnt"] {
-        let bp = Path::new(base);
-        let Ok(rd) = std::fs::read_dir(bp) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if !p.is_dir() {
-                continue;
-            }
-            if base == "/run/media" {
-                if let Ok(sub) = std::fs::read_dir(&p) {
-                    for s in sub.flatten() {
-                        let sp = s.path();
-                        if sp.is_dir() {
-                            let label = s.file_name().to_string_lossy().into_owned();
-                            out.push((label, sp));
-                        }
-                    }
-                }
-            } else {
-                let label = entry.file_name().to_string_lossy().into_owned();
-                out.push((label, p));
+    #[cfg(target_os = "windows")]
+    {
+        let mut out = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            let p = PathBuf::from(&root);
+            if p.is_dir() {
+                out.push((format!("{}:", letter as char), p));
             }
         }
+        out
     }
-    out
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = vec![("root".to_string(), PathBuf::from("/"))];
+        if let Ok(rd) = std::fs::read_dir("/Volumes") {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let label = entry.file_name().to_string_lossy().into_owned();
+                    out.push((label, p));
+                }
+            }
+        }
+        out
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let mut out = vec![("root".to_string(), PathBuf::from("/"))];
+        for base in ["/run/media", "/media", "/mnt"] {
+            let bp = Path::new(base);
+            let Ok(rd) = std::fs::read_dir(bp) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                if base == "/run/media" {
+                    if let Ok(sub) = std::fs::read_dir(&p) {
+                        for s in sub.flatten() {
+                            let sp = s.path();
+                            if sp.is_dir() {
+                                let label = s.file_name().to_string_lossy().into_owned();
+                                out.push((label, sp));
+                            }
+                        }
+                    }
+                } else {
+                    let label = entry.file_name().to_string_lossy().into_owned();
+                    out.push((label, p));
+                }
+            }
+        }
+        out
+    }
 }
 
 pub fn all_drives() -> Vec<DriveEntry> {
@@ -589,27 +674,35 @@ pub fn all_drives() -> Vec<DriveEntry> {
 }
 
 pub fn mount_device(device: &str) -> Result<PathBuf, String> {
-    let output = std::process::Command::new("udisksctl")
-        .args(["mount", "-b", device])
-        .output()
-        .map_err(|e| format!("udisksctl failed: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Mount failed".to_string()
-        } else {
-            stderr
-        });
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // Expected: "Mounted /dev/sdX1 at /run/media/user/Label."
-    if let Some((_, rest)) = stdout.split_once(" at ") {
-        let p = rest.trim().trim_end_matches('.');
-        if !p.is_empty() {
-            return Ok(PathBuf::from(p));
+    #[cfg(target_os = "linux")]
+    {
+        let output = std::process::Command::new("udisksctl")
+            .args(["mount", "-b", device])
+            .output()
+            .map_err(|e| format!("udisksctl failed: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "Mount failed".to_string()
+            } else {
+                stderr
+            });
         }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Expected: "Mounted /dev/sdX1 at /run/media/user/Label."
+        if let Some((_, rest)) = stdout.split_once(" at ") {
+            let p = rest.trim().trim_end_matches('.');
+            if !p.is_empty() {
+                return Ok(PathBuf::from(p));
+            }
+        }
+        Err("Mounted, but could not determine mount path".to_string())
     }
-    Err("Mounted, but could not determine mount path".to_string())
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = device;
+        Err("Mounting unmounted partitions is only supported on Linux.".to_string())
+    }
 }
 
 pub fn breadcrumbs(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -718,7 +811,7 @@ fn days_to_ymd(z: i64) -> (i64, u32, u32) {
 }
 
 fn thumb_cache_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home_dir()?;
     Some(home.join(".cache").join("veela").join("thumbnails"))
 }
 
@@ -772,7 +865,7 @@ fn save_cached_thumb(path: &Path, width: u32, height: u32, bgra: &[u8]) {
 }
 
 fn pinned_dirs_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = user_home_dir()?;
     Some(home.join(".config").join("veela").join("bookmarks.txt"))
 }
 

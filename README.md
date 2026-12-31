@@ -2,7 +2,7 @@
 
 Website: https://shahaayush265.github.io/veela/
 
-> **Release status (v1.0.1):** Only Ubuntu/Linux releases are currently operational. v1.0.1 is **Wayland only**; X11 support is planned for a future release. Windows and macOS compatibility work is in progress, and prebuilt packages for those platforms are not available yet.
+> **Release status (v1.0.2):** Only Ubuntu/Linux releases are currently operational. v1.0.2 is **Wayland only**; X11 support is planned for a future release. Windows and macOS compatibility work is in progress, and prebuilt packages for those platforms are not available yet.
 
 A GPU-accelerated Rust media player built on **FFmpeg 8.0**, **libplacebo 7.360**, **libass 0.17.4**, lock-free **cpal + rtrb** audio, sandboxed **Luau** (`mlua`) extensions, and **GPUI 0.3.0**.
 
@@ -63,7 +63,7 @@ sudo apt update && sudo apt install veela
 
 Or install the `.deb` directly:
 ```bash
-curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.1/veela_1.0.1_amd64.deb -o /tmp/veela.deb && sudo apt install /tmp/veela.deb
+curl -fsSL https://github.com/shahaayush265/veela/releases/download/v1.0.2/veela_1.0.2_amd64.deb -o /tmp/veela.deb && sudo apt install /tmp/veela.deb
 ```
 
 ### Arch Linux (PKGBUILD)

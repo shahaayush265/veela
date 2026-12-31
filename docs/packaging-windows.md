@@ -1,6 +1,6 @@
 # Windows 11 Native Parity & Packaging Guide
 
-> **Status:** Windows compatibility is a work in progress. Windows builds are currently disabled in CI/CD and no Windows release artifact is available yet. Only Ubuntu/Linux releases are currently operational.
+> **Status:** Windows core compatibility is now wired and continuously checked on `windows-latest` CI (`vl-core`, `vl-theme`, `vl-engine`, `vl-ui`, `vl-archive`, `vl-network`, `vl-media-tools`, `vl-remote`, `vl-platform-win`), plus Windows drive letters (`A:\`–`Z:\`), `USERPROFILE` config/cache fallback, `explorer` Reveal in Files, and `gpui_platform_windows`. Full native `veela.exe` release packaging (requiring `DirectComposition` swapchain + `vcpkg` `libplacebo`/`libass`/`FFmpeg` DLLs) remains in progress.
 
 `veela` is Linux-first with Windows 11 parity scaffolded in [`crates/vl-platform-win`](../crates/vl-platform-win). The current [`ci.yml`](../.github/workflows/ci.yml) and [`release.yml`](../.github/workflows/release.yml) pipelines target Ubuntu/Linux only while Windows compatibility work continues.
 
