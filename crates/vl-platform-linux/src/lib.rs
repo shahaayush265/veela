@@ -6,8 +6,45 @@ pub mod ipc;
 #[cfg(feature = "mpris2")]
 pub mod inhibit;
 
-#[cfg(feature = "mpris2")]
+#[cfg(all(feature = "mpris2", target_os = "linux"))]
 pub mod mpris;
+
+#[cfg(all(feature = "mpris2", not(target_os = "linux")))]
+pub mod mpris {
+    //! No-op MPRIS2 stub on non-Linux platforms.
+
+    use crossbeam_channel::{Receiver, Sender, bounded};
+    use std::thread::JoinHandle;
+    use vl_core::{PlaybackCommand, PlaybackState};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MprisNav {
+        Next,
+        Previous,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct MprisHandle;
+
+    impl MprisHandle {
+        pub fn update(
+            &self,
+            _state: PlaybackState,
+            _title: &str,
+            _position_us: i64,
+            _duration_us: Option<i64>,
+            _volume: f32,
+        ) {
+        }
+    }
+
+    pub fn spawn_mpris(
+        _cmd_tx: Sender<PlaybackCommand>,
+    ) -> (MprisHandle, Receiver<MprisNav>, Option<JoinHandle<()>>) {
+        let (_tx, rx) = bounded::<MprisNav>(1);
+        (MprisHandle, rx, None)
+    }
+}
 
 /// Summary of detected Linux desktop capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]

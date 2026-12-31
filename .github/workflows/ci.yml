@@ -52,3 +52,4 @@ jobs:
           -p vl-media-tools
           -p vl-remote
           -p vl-platform-win
+          -p vl-platform-linux

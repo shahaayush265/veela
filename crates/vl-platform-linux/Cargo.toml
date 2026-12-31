@@ -10,10 +10,12 @@ workspace = true
 [features]
 default = ["mpris2"]
 wayland-subsurface = []
-mpris2 = ["dep:zbus"]
+mpris2 = []
 
 [dependencies]
 crossbeam-channel.workspace = true
 vl-core.workspace = true
 tracing.workspace = true
-zbus = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }

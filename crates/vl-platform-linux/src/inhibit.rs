@@ -3,24 +3,37 @@
 //! Runs asynchronously on a lightweight background thread so toggling inhibit during
 //! play/pause never blocks the GPUI thread.
 
+#[cfg(target_os = "linux")]
 use crossbeam_channel::{Sender, bounded};
-use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::thread;
+use std::thread::JoinHandle;
+#[cfg(target_os = "linux")]
 use zbus::blocking::Connection;
 
 /// Non-blocking handle controlling display sleep inhibition.
 #[derive(Debug, Clone)]
 pub struct SleepInhibitor {
+    #[cfg(target_os = "linux")]
     tx: Sender<bool>,
 }
 
 impl SleepInhibitor {
     /// Enables or disables screen-saver / sleep inhibition.
     pub fn set_inhibited(&self, inhibit: bool) {
-        let _ = self.tx.try_send(inhibit);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.tx.try_send(inhibit);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = inhibit;
+        }
     }
 }
 
 /// Spawns a background D-Bus screen-saver inhibitor thread (no-op if session bus unavailable).
+#[cfg(target_os = "linux")]
 pub fn spawn_sleep_inhibitor() -> (SleepInhibitor, Option<JoinHandle<()>>) {
     let (tx, rx) = bounded::<bool>(8);
     let join = thread::Builder::new()
@@ -83,4 +96,9 @@ pub fn spawn_sleep_inhibitor() -> (SleepInhibitor, Option<JoinHandle<()>>) {
         })
         .ok();
     (SleepInhibitor { tx }, join)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn spawn_sleep_inhibitor() -> (SleepInhibitor, Option<JoinHandle<()>>) {
+    (SleepInhibitor {}, None)
 }
