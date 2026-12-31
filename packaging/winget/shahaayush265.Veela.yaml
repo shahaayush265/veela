@@ -14,6 +14,6 @@ Installers:
       - RelativeFilePath: veela.exe
         PortableCommandAlias: veela
     InstallerUrl: https://github.com/shahaayush265/veela/releases/download/v1.0.3/veela-v1.0.3-x86_64-windows.zip
-    InstallerSha256: REPLACE_WITH_SHA256
+    InstallerSha256: 09A4BD79931FA02BF86A4F5DB51202A1192BAC2DA71A5529DE1C4682CCFC1A70
 ManifestType: singleton
 ManifestVersion: 1.6.0
